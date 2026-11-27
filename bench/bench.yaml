@@ -1,0 +1,86 @@
+# 모델 선정 벤치마크 설정 (팀 공용 — git 으로 공유)
+# - 개인적으로 시험해 볼 모델은 플레이그라운드 '모델 설치' 탭에서 추가 → models.local.yaml (git 미포함)
+# - 팀 후보로 올리려면 해당 태스크 models 목록에 항목을 추가하고 커밋
+#
+# backend 종류
+#   llamacpp (기본) : gguf 파일로 llama-server 를 자동 실행/종료. 파일은 hf://owner/repo/file.gguf 형식이면 자동 다운로드 대상
+#   openai          : 이미 떠 있는 OpenAI 호환 서버에 접속 (base_url 필요)
+#   ollama          : Ollama 앱 사용 (model 에 ollama 모델명)
+
+# 결과에 기록될 장비 라벨 (팀원별 장비 비교용). 비우면 자동 감지값. 환경변수 BENCH_HOST 가 우선.
+host_label: ""
+
+# true 면 각 실행 전에 측정 대상 외의 모델을 내림 → 메모리 수치가 섞이지 않음
+isolate: true
+
+llamacpp:
+  server_bin: ""         # 비우면 PATH 의 llama-server. 환경변수 LLAMA_SERVER 가 우선
+  ctx: 8192              # 컨텍스트 길이 (클수록 메모리↑). 모델별 ctx 로 덮어쓰기 가능
+  max_loaded: 1          # 동시에 띄워둘 서버 수 (3GB GPU 면 1 권장)
+  startup_timeout: 600   # 서버 준비 대기 최대 초
+  extra_args: []         # 모든 서버 공통 추가 인자. 예) GPU 메모리가 부족하면 ["-ngl", "20"] (GPU 에 올릴 층 수)
+
+ocr:
+  render_dpi: 150        # PDF → 이미지 렌더 해상도
+  max_side: 1600         # 이미지 최대 변 길이(px). 메모리가 작으면 낮춘다.
+  max_pages: 5           # 문서당 최대 페이지 (벤치 시간 제한용)
+  prompt: |
+    이 문서 이미지에 있는 모든 텍스트를 읽는 순서대로 빠짐없이 그대로 옮겨 적어라.
+    설명, 요약, 번역을 덧붙이지 말고 추출한 텍스트만 출력하라.
+  max_cer: 0.5           # pytest 합격 기준 (공백 무시 CER)
+  inputs:                # 기본 입력 (bench samples 로 생성)
+    - samples/ko_report.pdf
+    - samples/ko_report_p1.png
+    - samples/ko_report_p1_scan.jpg
+  models:
+    # 비전 LLM 으로 OCR — 요약 모델 하나로 OCR 까지 되는지 확인
+    - name: gemma-4-e2b:UD-Q4_K_XL (vision)
+      gguf: hf://unsloth/gemma-4-E2B-it-GGUF/gemma-4-E2B-it-UD-Q4_K_XL.gguf
+      mmproj: hf://unsloth/gemma-4-E2B-it-GGUF/mmproj-F16.gguf
+      think: false       # Gemma 4 는 기본으로 thinking(숨은 추론)을 출력 → OCR 엔 불필요
+      options: {temperature: 0, max_tokens: 4096}
+    # 1순위 후보. 메인라인 llama.cpp 로는 로드 불가 → 패치 빌드 필요 (scripts/unlimited_ocr.sh build)
+    - name: unlimited-ocr-2:Q6_K
+      server: .vendor/llama.cpp/build/bin/llama-server
+      gguf: hf://AtomicChat/Unlimited-OCR-2-GGUF/Unlimited-OCR-2-AD-Q6_K.gguf
+      mmproj: hf://AtomicChat/Unlimited-OCR-2-GGUF/mmproj-Unlimited-OCR-2-F16.gguf
+      prompt: ""         # 빈 프롬프트 → chat template 이 학습된 지시문(Multi page parsing.)을 자동 삽입
+      options: {temperature: 0, max_tokens: 4096}
+
+embedding:
+  dataset: samples/embedding/ko_retrieval.json
+  top_k: 3
+  min_recall_at_k: 0.6   # pytest 합격 기준
+  models:
+    - name: bge-m3:Q8_0
+      gguf: hf://ggml-org/bge-m3-Q8_0-GGUF/bge-m3-q8_0.gguf
+
+summary:
+  max_chars: 12000       # 입력 텍스트 최대 길이 (초과 시 잘라냄)
+  inputs:
+    - samples/summary/ko_report.json
+  system: 당신은 한국어 문서를 정확하게 요약하는 비서입니다. 문서에 없는 내용은 만들지 않습니다.
+  prompt: |
+    다음 문서를 읽고 아래 형식으로 한국어로 답하라.
+
+    ## 요약
+    (핵심 내용을 3~5문장으로)
+
+    ## 핵심 키워드
+    - (문서의 핵심 키워드 5개 이내)
+
+    [문서]
+    {text}
+  min_korean_ratio: 0.6  # pytest 합격 기준
+  # judge: 선택. 지정하면 다른 LLM 이 요약 품질(충실성/포괄성/가독성)을 1~5점 채점
+  judge: null            # 예) {name: judge, gguf: "hf://unsloth/Qwen3-8B-GGUF/Qwen3-8B-Q4_K_M.gguf", think: false}
+  models:
+    - name: gemma-4-e2b:UD-Q4_K_XL
+      gguf: hf://unsloth/gemma-4-E2B-it-GGUF/gemma-4-E2B-it-UD-Q4_K_XL.gguf
+      think: false
+      options: {temperature: 0.2, max_tokens: 1024}
+    # 같은 모델의 thinking 켬 — 품질↑ 여부 vs 지연↑ 비교용
+    - name: gemma-4-e2b:UD-Q4_K_XL (thinking)
+      gguf: hf://unsloth/gemma-4-E2B-it-GGUF/gemma-4-E2B-it-UD-Q4_K_XL.gguf
+      think: true
+      options: {temperature: 0.2, max_tokens: 4096}
