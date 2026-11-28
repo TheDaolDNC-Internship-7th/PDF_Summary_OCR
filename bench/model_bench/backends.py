@@ -131,10 +131,12 @@ def explain_error(e: Exception, spec: ModelSpec) -> str:
 class Client:
     """ModelSpec 하나를 감싸 generate/embed 를 백엔드와 무관하게 호출."""
 
-    def __init__(self, spec: ModelSpec):
+    def __init__(self, spec: ModelSpec, timeout: float | None = None):
+        """timeout: 모델 응답 대기 최대 초 (None 이면 900초)."""
         self.spec = spec
         headers = {"Authorization": f"Bearer {spec.api_key}"} if spec.api_key else {}
-        self.http = httpx.Client(timeout=TIMEOUT, headers=headers)
+        t = TIMEOUT if timeout is None else httpx.Timeout(connect=10.0, read=timeout, write=60.0, pool=10.0)
+        self.http = httpx.Client(timeout=t, headers=headers)
         self._pending_load: float | None = None
 
     # ------------------------------------------------------------- 준비/상태
@@ -195,8 +197,7 @@ class Client:
         """로드된 모델의 메모리/GPU 적재 정보."""
         s = self.spec
         if s.backend == "llamacpp":
-            from .config import load_config
-            from .llamacpp import file_mb, manager
+            from .llamacpp import file_mb, llamacpp_settings, manager
             srv = manager.servers.get(manager.key_for(s, embedding))
             out = {"model_file_mb": file_mb(s.gguf, s.mmproj)}
             if srv and srv.offload:
@@ -205,7 +206,7 @@ class Client:
             if srv and srv.mem:
                 gpu, host = srv.mem.get("gpu", {}), srv.mem.get("host", {})
                 mm = file_mb(s.mmproj) if s.mmproj else None   # 비전 모듈은 메모리 표에 안 잡혀 파일 크기로 추정해 더함
-                mm_cpu = "--no-mmproj-offload" in [*(s.args or []), *(load_config().get("llamacpp", {}).get("extra_args") or [])]
+                mm_cpu = "--no-mmproj-offload" in [*(s.args or []), *(llamacpp_settings().get("extra_args") or [])]
                 gpu_mm, host_mm = (0, mm or 0) if mm_cpu else (mm or 0, 0)
                 out |= {"gpu_mem_mb": (gpu.get("self") or 0) + gpu_mm or None, "mmproj_mb": mm,
                         "mmproj_on": "cpu" if mm_cpu else "gpu",

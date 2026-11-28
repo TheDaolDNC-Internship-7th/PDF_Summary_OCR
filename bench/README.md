@@ -2,6 +2,7 @@
 
 > **사용법(설치·플레이그라운드·모델 추가)은 저장소 루트의 [BENCH_GUIDE.md](../BENCH_GUIDE.md)** 를 보세요.
 > 이 문서는 구조와 설계, 확장 방법을 다룹니다.
+> ⚠ `backend/` 가 `model_bench` (backends.py, llamacpp.py)를 그대로 가져다 쓴다. 이 모듈을 고치면 `cd backend && uv run pytest` 도 돌릴 것.
 
 OCR · 임베딩 · 요약 LLM 후보를 바꿔 끼우며 같은 입력에 대한 출력과 성능(정확도·시간·자원)을 비교한다.
 결과는 `results/*.jsonl` 에 장비 라벨과 함께 누적되어 팀원 장비 간 비교가 가능하다.

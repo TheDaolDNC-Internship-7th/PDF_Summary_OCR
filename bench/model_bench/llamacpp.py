@@ -88,9 +88,25 @@ def file_mb(*refs: str | None) -> float | None:
 
 
 # ----------------------------------------------------------------- 실행 파일
+# 다른 앱(예: backend/)이 bench.yaml 대신 자기 설정을 쓰도록 주입하는 지점. None 이면 bench.yaml 의 llamacpp 섹션.
+SETTINGS_OVERRIDE: dict | None = None
+
+
+def configure(settings: dict | None) -> None:
+    """llama.cpp 설정(server_bin, ctx, max_loaded, extra_args, startup_timeout)을 주입한다."""
+    global SETTINGS_OVERRIDE
+    SETTINGS_OVERRIDE = settings
+
+
+def llamacpp_settings() -> dict:
+    if SETTINGS_OVERRIDE is not None:
+        return SETTINGS_OVERRIDE
+    return load_config().get("llamacpp") or {}
+
+
 def find_server_bin(override: str | None = None) -> str | None:
     """우선순위: 모델별 server > 환경변수 LLAMA_SERVER > bench.yaml llamacpp.server_bin > PATH."""
-    cands = [override, os.environ.get("LLAMA_SERVER"), load_config().get("llamacpp", {}).get("server_bin")]
+    cands = [override, os.environ.get("LLAMA_SERVER"), llamacpp_settings().get("server_bin")]
     for c in cands:
         if c:
             p = resolve(c)
@@ -170,7 +186,7 @@ class ServerManager:
 
     def _settings(self) -> dict:
         return {"ctx": 8192, "max_loaded": 1, "extra_args": [], "startup_timeout": 600,
-                **(load_config().get("llamacpp") or {})}
+                **llamacpp_settings()}
 
     def key_for(self, spec, embedding: bool) -> tuple:
         st = self._settings()
