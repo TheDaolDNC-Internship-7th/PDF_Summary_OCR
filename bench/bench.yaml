@@ -46,6 +46,15 @@ ocr:
       mmproj: hf://AtomicChat/Unlimited-OCR-2-GGUF/mmproj-Unlimited-OCR-2-F16.gguf
       prompt: ""         # 빈 프롬프트 → chat template 이 학습된 지시문(Multi page parsing.)을 자동 삽입
       options: {temperature: 0, max_tokens: 4096}
+    # GTX 1060 3GB 용: 작은 양자화 + 컨텍스트 4096 + 비전 모듈은 CPU 에서 (Q6_K 기본 설정은 GPU ~3.9GB 필요)
+    - name: unlimited-ocr-2:Q4_K (3GB)
+      server: .vendor/llama.cpp/build/bin/llama-server
+      gguf: hf://AtomicChat/Unlimited-OCR-2-GGUF/Unlimited-OCR-2-AD-Q4_K.gguf
+      mmproj: hf://AtomicChat/Unlimited-OCR-2-GGUF/mmproj-Unlimited-OCR-2-F16.gguf
+      ctx: 4096
+      args: ["--no-mmproj-offload"]
+      prompt: ""
+      options: {temperature: 0, max_tokens: 3072}
 
 embedding:
   dataset: samples/embedding/ko_retrieval.json

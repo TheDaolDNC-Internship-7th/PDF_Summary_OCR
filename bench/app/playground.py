@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import difflib
+import hashlib
 import json
 import re
 
@@ -31,6 +32,8 @@ st.set_page_config(page_title="Model Bench · PDF Summary OCR", page_icon="🧪"
 cfg = load_config()
 TASK_LABEL = {"ocr": "OCR (글자 추출)", "embedding": "임베딩 (의미 검색)", "summary": "요약 LLM"}
 GPU_BUDGET_MB = 2500   # GTX 1060 3GB 에서 여유 있게 들어가는 기준
+OCR_PROMPT_EN = ("Transcribe all text visible in this image exactly. "
+                 "Output only the transcribed text, no explanations.")
 
 
 @st.cache_data(ttl=10, show_spinner=False)
@@ -131,6 +134,35 @@ with tab_run:
             pages = load_pages(path, data=data, filename=fname, max_pages=cfg["ocr"].get("max_pages"))
             with st.expander(f"입력 미리보기 ({len(pages)} 페이지)", expanded=False):
                 st.image([p.png for p in pages], width=280)
+
+        # ---- 프롬프트 (이미지와 함께 보낼 지시문)
+        presets = {
+            "모델 기본값": None,
+            "글자만 그대로 (영문 지시)": OCR_PROMPT_EN,
+            "글자만 그대로 (한국어 지시)": (cfg["ocr"].get("prompt") or "").strip(),
+            "직접 입력": "",
+        }
+        st.markdown("**프롬프트** — 모델에게 이미지와 함께 보낼 지시문",
+                    help="같은 모델이라도 지시문에 따라 출력 형식이 달라집니다. 예) Unlimited-OCR-2 는 기본값(지시문 없음)이면 "
+                         "레이아웃 표시(<BLOCK>title[좌표]<FORK>)를 붙여 출력합니다. 지시문을 넣으면 글자만 나오게 할 수 있습니다. "
+                         "기본값이 아닌 프롬프트로 실행한 결과는 대시보드에서 '모델 · 프롬프트 이름' 으로 따로 비교됩니다.")
+        preset = st.selectbox("프롬프트 선택", list(presets), label_visibility="collapsed")
+        if presets[preset] is None:
+            ocr_prompt, ocr_prompt_tag = None, None
+            for s_ in specs:
+                d = s_.prompt if s_.prompt is not None else (cfg["ocr"].get("prompt") or "")
+                st.caption(f"**{s_.name}** 기본값: " + ("(지시문 없음 — 이미지만 전송, 모델이 학습한 기본 동작)" if not d.strip()
+                                                        else d.strip().replace("\n", " ")))
+        else:
+            ocr_prompt = st.text_area("프롬프트 내용 (수정 가능, 비우면 이미지만 전송)", presets[preset], height=90,
+                                      key=f"ocr_prompt_{preset}")
+            if ocr_prompt == presets[preset] and preset != "직접 입력":
+                ocr_prompt_tag = preset
+            elif not ocr_prompt.strip():
+                ocr_prompt_tag = "지시문 없음"
+            else:
+                ocr_prompt_tag = "직접 입력#" + hashlib.sha1(ocr_prompt.encode()).hexdigest()[:4]
+            st.caption(f"대시보드 표시 이름: `모델 · {ocr_prompt_tag}`")
     elif task == "summary":
         src = st.radio("입력", ["샘플", "파일 올리기(PDF/TXT)", "직접 입력", "방금 한 OCR 결과"], horizontal=True,
                        label_visibility="collapsed")
@@ -184,7 +216,8 @@ with tab_run:
         for spec in runnable:
             with st.spinner(f"{spec.name} 실행 중… (처음이면 모델 로딩에 10~60초)"):
                 if task == "ocr" and (path or data):
-                    rec = tasks.run_ocr(spec, path, cfg=cfg, data=data, filename=fname, gt_text=gt_text, record=record)
+                    rec = tasks.run_ocr(spec, path, cfg=cfg, data=data, filename=fname, gt_text=gt_text, record=record,
+                                        prompt=ocr_prompt, prompt_tag=ocr_prompt_tag)
                     if rec["ok"]:
                         st.session_state["last_ocr"] = rec
                 elif task == "summary" and case:
@@ -206,6 +239,8 @@ with tab_run:
         for col, rec in zip(cols, results):
             with col:
                 st.markdown(f"#### {rec['model']}")
+                if rec.get("prompt_tag"):
+                    st.caption(f"프롬프트: {rec['prompt_tag']}")
                 show_metrics(rec)
                 if rec["ok"] and task == "embedding":
                     df = pd.DataFrame(json.loads(rec["output"])).rename(

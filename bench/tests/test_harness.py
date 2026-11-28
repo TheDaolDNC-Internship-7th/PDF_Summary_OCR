@@ -16,7 +16,9 @@ def test_cer_basic():
 
 def test_normalize_strips_layout_markup():
     raw = "<|ref|>title<|/ref|>[[10, 20, 300, 40]]\n# **제목**\n| 항목 | 값 |\n|---|---|\n- 본문"
-    assert M.normalize_ocr(raw) == "title 제목 항목 값 본문"
+    assert M.normalize_ocr(raw) == "제목 항목 값 본문"
+    uocr = "<PAGE><BLOCK>title[266, 75, 702, 105]<FORK>2026년 계획\n<BLOCK>text[83, 173, 874, 237]<FORK>본문입니다."
+    assert M.normalize_ocr(uocr) == "2026년 계획 본문입니다."
 
 
 def test_summary_metrics():
@@ -76,3 +78,11 @@ def test_report_aggregate():
             {"task": "ocr", "model": "a", "ok": False, "host": {"label": "h"}, "error": "x"}]
     agg = aggregate(to_frame(rows), "ocr")
     assert agg.iloc[0]["runs"] == 2 and agg.iloc[0]["fails"] == 1 and agg.iloc[0]["cer"] == 0.1
+
+
+def test_prompt_tag_separates_models_in_dashboard():
+    rows = [{"task": "ocr", "model": "m", "ok": True, "host": {"label": "h"}, "metrics": {"cer": 0.1}},
+            {"task": "ocr", "model": "m", "ok": True, "host": {"label": "h"}, "metrics": {"cer": 0.0},
+             "prompt": "Transcribe...", "prompt_tag": "글자만 그대로 (영문 지시)"}]
+    agg = aggregate(to_frame(rows), "ocr")
+    assert sorted(agg["model"]) == ["m", "m · 글자만 그대로 (영문 지시)"]

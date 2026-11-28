@@ -22,6 +22,9 @@ def to_frame(rows: list[dict]) -> pd.DataFrame:
     for r in rows:
         f = {k: r.get(k) for k in ("ts", "task", "model", "backend", "model_id", "input", "run", "ok", "error")}
         f["host"] = (r.get("host") or {}).get("label", "?")
+        if r.get("prompt_tag"):                       # 프롬프트를 바꿔 실행한 기록은 별도 항목으로 비교
+            f["model"] = f"{f['model']} · {r['prompt_tag']}"
+        f["prompt"] = r.get("prompt")
         f |= r.get("metrics") or {}
         f |= r.get("resources") or {}
         flat.append(f)

@@ -53,7 +53,10 @@ def _r(x, n=4):
 
 # =================================================================== OCR
 def run_ocr(spec: ModelSpec, path: str | Path | None = None, *, cfg: dict, data: bytes | None = None,
-            filename: str | None = None, gt_text: str | None = None, run: int = 0, record: bool = True) -> dict:
+            filename: str | None = None, gt_text: str | None = None, run: int = 0, record: bool = True,
+            prompt: str | None = None, prompt_tag: str | None = None) -> dict:
+    """prompt: None 이면 모델/설정 기본 프롬프트, 문자열이면 그것으로 덮어씀("" = 이미지만 전송).
+    prompt_tag: 덮어쓴 프롬프트의 짧은 이름 (대시보드에서 같은 모델이라도 프롬프트별로 구분)."""
     c = cfg.get("ocr", {})
     name = Path(path).name if path else filename
     rec = _base(spec, "ocr", name, run, cfg)
@@ -68,7 +71,10 @@ def run_ocr(spec: ModelSpec, path: str | Path | None = None, *, cfg: dict, data:
             gt_text = "\n".join(p.text_layer for p in pages) or None
             gt_source = "pdf_text_layer" if gt_text else None
 
-        prompt = spec.prompt if spec.prompt is not None else c.get("prompt")
+        if prompt is None:
+            prompt = spec.prompt if spec.prompt is not None else c.get("prompt")
+            prompt_tag = None
+        rec["prompt"], rec["prompt_tag"] = prompt, prompt_tag
         client = Client(spec)
         load = _prepare(client, cfg)
         outs, per_page = [], []

@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import sys
 import webbrowser
 
@@ -52,7 +53,7 @@ def _check(spec: ModelSpec) -> bool:
 
 
 def _run(task: str, specs: list[ModelSpec], inputs: list, cfg: dict, repeat: int, cold: bool,
-         judge: ModelSpec | None = None, record: bool = True):
+         judge: ModelSpec | None = None, record: bool = True, prompt: str | None = None):
     for spec in specs:
         if not _check(spec):
             continue
@@ -61,7 +62,8 @@ def _run(task: str, specs: list[ModelSpec], inputs: list, cfg: dict, repeat: int
                 if cold and i == 0:
                     Client(spec).unload()
                 if task == "ocr":
-                    rec = tasks.run_ocr(spec, inp, cfg=cfg, run=i, record=record)
+                    tag = None if prompt is None else f"prompt#{hashlib.sha1(prompt.encode()).hexdigest()[:4]}"
+                    rec = tasks.run_ocr(spec, inp, cfg=cfg, run=i, record=record, prompt=prompt, prompt_tag=tag)
                 elif task == "embedding":
                     rec = tasks.run_embedding(spec, inp, cfg=cfg, run=i, record=record)
                 else:
@@ -90,6 +92,8 @@ def main(argv: list[str] | None = None):
         p.add_argument("--no-record", action="store_true", help="results/ 에 저장하지 않음")
         if name in ("summary", "all"):
             p.add_argument("--judge", help="LLM-as-judge 모델 스펙")
+        if name == "ocr":
+            p.add_argument("-p", "--prompt", help='OCR 프롬프트 덮어쓰기 ("" = 이미지만 전송)')
     rp = sub.add_parser("report")
     rp.add_argument("--open", action="store_true")
     a = ap.parse_args(argv)
@@ -152,7 +156,8 @@ def main(argv: list[str] | None = None):
         plan.append(("summary", getattr(a, "model", None), getattr(a, "input", None) or cfg["summary"]["inputs"]))
     for task, names, inputs in plan:
         print(f"\n=== {task.upper()} ===")
-        _run(task, pick_specs(cfg, task, names), inputs, cfg, a.repeat, a.cold, judge, record)
+        _run(task, pick_specs(cfg, task, names), inputs, cfg, a.repeat, a.cold, judge, record,
+             prompt=getattr(a, "prompt", None) if task == "ocr" else None)
     if record:
         print(f"\n결과 저장: {RESULTS_DIR}/  →  `uv run bench report --open` 또는 `uv run streamlit run app/playground.py`")
 

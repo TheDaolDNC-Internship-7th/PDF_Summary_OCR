@@ -195,6 +195,7 @@ class Client:
         """로드된 모델의 메모리/GPU 적재 정보."""
         s = self.spec
         if s.backend == "llamacpp":
+            from .config import load_config
             from .llamacpp import file_mb, manager
             srv = manager.servers.get(manager.key_for(s, embedding))
             out = {"model_file_mb": file_mb(s.gguf, s.mmproj)}
@@ -204,11 +205,15 @@ class Client:
             if srv and srv.mem:
                 gpu, host = srv.mem.get("gpu", {}), srv.mem.get("host", {})
                 mm = file_mb(s.mmproj) if s.mmproj else None   # 비전 모듈은 메모리 표에 안 잡혀 파일 크기로 추정해 더함
-                out |= {"gpu_mem_mb": (gpu.get("self") or 0) + (mm or 0) or None, "mmproj_mb": mm,
+                mm_cpu = "--no-mmproj-offload" in [*(s.args or []), *(load_config().get("llamacpp", {}).get("extra_args") or [])]
+                gpu_mm, host_mm = (0, mm or 0) if mm_cpu else (mm or 0, 0)
+                out |= {"gpu_mem_mb": (gpu.get("self") or 0) + gpu_mm or None, "mmproj_mb": mm,
+                        "mmproj_on": "cpu" if mm_cpu else "gpu",
                         "gpu_model_mb": gpu.get("model"),
                         "gpu_kv_mb": gpu.get("context"), "gpu_compute_mb": gpu.get("compute"),
                         "gpu_device": gpu.get("device"), "host_mem_mb": host.get("self")}
-                out["total_mem_mb"] = (gpu.get("self") or 0) + (host.get("self") or 0)
+                out["host_mem_mb"] = (host.get("self") or 0) + host_mm or None
+                out["total_mem_mb"] = (gpu.get("self") or 0) + (host.get("self") or 0) + (mm or 0)
             return out
         if s.backend != "ollama":
             return {}

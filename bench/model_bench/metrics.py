@@ -8,7 +8,9 @@ import unicodedata
 from rapidfuzz.distance import Levenshtein, LCSseq
 
 # ---------------------------------------------------------------- OCR 정규화
-_SPECIAL_TOKEN = re.compile(r"<\|[^|>]*\|>")                 # <|ref|> 같은 모델 특수 토큰
+_REF_LABEL = re.compile(r"<\|ref\|>.*?<\|/ref\|>", re.S)      # DeepSeek-OCR 계열: <|ref|>블록종류<|/ref|>
+_BLOCK_LABEL = re.compile(r"\b[A-Za-z_]+\s*\[\s*\d+(?:\.\d+)?(?:\s*,\s*\d+(?:\.\d+)?){3}\s*\]")  # Unlimited-OCR-2: title[x1,y1,x2,y2]
+_SPECIAL_TOKEN = re.compile(r"<\|[^|>]*\|>")                 # <|det|> 같은 모델 특수 토큰
 _HTML_TAG = re.compile(r"</?[a-zA-Z][^>]*>")                 # <table>, <td> ...
 _BOX = re.compile(r"\[\[?\s*\d+(?:\.\d+)?(?:\s*,\s*\d+(?:\.\d+)?){3}\s*\]?\]")  # [[x1,y1,x2,y2]]
 _MD_MARK = re.compile(r"(^|\s)(#{1,6}|[-*+]|\d+\.)\s+", re.M)  # 마크다운 제목/목록 기호
@@ -20,6 +22,8 @@ _WS = re.compile(r"\s+")
 def normalize_ocr(text: str) -> str:
     """레이아웃/마크다운 표기를 걷어내고 '읽히는 텍스트'만 남긴다."""
     t = unicodedata.normalize("NFC", text or "")
+    t = _REF_LABEL.sub(" ", t)
+    t = _BLOCK_LABEL.sub(" ", t)
     t = _SPECIAL_TOKEN.sub(" ", t)
     t = _BOX.sub(" ", t)
     t = _HTML_TAG.sub(" ", t)

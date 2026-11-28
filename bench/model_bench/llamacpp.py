@@ -216,7 +216,8 @@ class ServerManager:
             port = _free_port()
             cmd = self.command(spec, embedding, port)
             LOG_DIR.mkdir(exist_ok=True)
-            log = LOG_DIR / (re.sub(r"[^\w.-]+", "_", spec.name) + ".log")
+            # 포트를 붙여 다른 프로세스(CLI/플레이그라운드)가 같은 모델을 띄워도 로그가 덮어써지지 않게 함
+            log = LOG_DIR / (re.sub(r"[^\w.-]+", "_", spec.name) + f".{port}.log")
             fh = open(log, "w", encoding="utf-8")
             fh.write("$ " + " ".join(cmd) + "\n\n")
             fh.flush()
@@ -265,7 +266,8 @@ class ServerManager:
     def status(self) -> list[dict]:
         return [{"model": s.name, "port": s.port, "alive": s.alive(), "load_s": round(s.load_s, 1),
                  "log": str(s.log), "gpu_layers": f"{s.offload[0]}/{s.offload[1]}" if s.offload else None,
-                 "gpu_mem_mb": ((s.mem or {}).get("gpu", {}).get("self") or 0) + (file_mb(s.key[2]) if s.key[2] else 0) or None,
+                 "gpu_mem_mb": ((s.mem or {}).get("gpu", {}).get("self") or 0)
+                               + (file_mb(s.key[2]) if s.key[2] and "--no-mmproj-offload" not in (*s.key[6], *s.key[7]) else 0) or None,
                  "host_mem_mb": (s.mem or {}).get("host", {}).get("self")}
                 for s in self.servers.values()]
 
