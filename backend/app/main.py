@@ -1,0 +1,109 @@
+"""PDF Brief AI 백엔드 진입점.
+
+실행: cd backend && uv run uvicorn app.main:app --port 8000
+      가짜 AI(모델 없이): PDFBRIEF_FAKE_AI=1 uv run uvicorn app.main:app --port 8000
+"""
+from __future__ import annotations
+
+import logging
+import time
+from contextlib import asynccontextmanager
+from logging.handlers import RotatingFileHandler
+
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+
+from . import config, db
+from .errors import AppError
+from .routers import documents, search
+from .services import ai as ai_service
+
+log = logging.getLogger("pdfbrief")
+
+
+def setup_logging(cfg: dict) -> None:
+    """요청·오류·AI 호출 시간을 파일 로그로 (NFR-08)."""
+    log_dir = config.resolve(cfg.get("storage", {}).get("log_dir", "logs"))
+    log_dir.mkdir(parents=True, exist_ok=True)
+    root = logging.getLogger("pdfbrief")
+    if root.handlers:
+        return
+    fmt = logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
+    fh = RotatingFileHandler(log_dir / "app.log", maxBytes=5 * 2**20, backupCount=3, encoding="utf-8")
+    fh.setFormatter(fmt)
+    sh = logging.StreamHandler()
+    sh.setFormatter(fmt)
+    root.addHandler(fh)
+    root.addHandler(sh)
+    root.setLevel(logging.INFO)
+
+
+def create_app(cfg: dict | None = None, ai: ai_service.AIService | None = None) -> FastAPI:
+    if cfg is not None:
+        config.set_active(cfg)
+    cfg = config.get()
+    setup_logging(cfg)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        db.init(config.resolve(cfg.get("storage", {}).get("data_dir", "data")) / "pdfbrief.db")
+        app.state.ai = ai or ai_service.create(cfg)
+        log.info("started ai_mode=%s", app.state.ai.mode)
+        yield
+        app.state.ai.shutdown()                        # 띄운 llama-server 종료
+
+    app = FastAPI(title="PDF Brief AI", version="0.1.0", lifespan=lifespan)
+    app.add_middleware(CORSMiddleware, allow_origins=cfg.get("server", {}).get("cors_origins", ["*"]),
+                       allow_methods=["*"], allow_headers=["*"],
+                       expose_headers=["Content-Disposition"])
+
+    @app.middleware("http")
+    async def access_log(request: Request, call_next):
+        t0 = time.perf_counter()
+        response = await call_next(request)
+        if request.url.path.startswith("/api"):
+            log.info("%s %s -> %s %.2fs", request.method, request.url.path, response.status_code, time.perf_counter() - t0)
+        return response
+
+    @app.exception_handler(AppError)
+    async def app_error(request: Request, exc: AppError):
+        level = logging.ERROR if exc.status >= 500 else logging.WARNING
+        log.log(level, "%s %s: %s (%s)", request.url.path, exc.code, exc.detail, exc.msg_id)
+        return JSONResponse(exc.payload(), status_code=exc.status)
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(request: Request, exc: RequestValidationError):
+        return JSONResponse({"error": {"code": "VALIDATION", "msg_id": None, "message": "요청 형식이 올바르지 않습니다.",
+                                       "detail": str(exc.errors())[:500]}}, status_code=422)
+
+    @app.exception_handler(Exception)
+    async def unhandled(request: Request, exc: Exception):
+        log.exception("unhandled error on %s", request.url.path)
+        return JSONResponse({"error": {"code": "INTERNAL", "msg_id": None,
+                                       "message": "서버 내부 오류가 발생했습니다.", "detail": str(exc)[:300]}},
+                            status_code=500)
+
+    @app.get("/api/config", tags=["system"], summary="화면에서 쓰는 설정값과 모델 준비 상태")
+    def client_config(request: Request):
+        c = config.get()
+        st = request.app.state.ai.status()
+        return {
+            "max_upload_mb": c.get("upload", {}).get("max_mb", 20),
+            "allowed_exts": c.get("upload", {}).get("allowed_exts", []),
+            "ai_timeout_s": c.get("ai", {}).get("timeout_s", 600),
+            "page_size": c.get("search", {}).get("page_size", 10),
+            "ai": st,
+        }
+
+    @app.get("/api/health", tags=["system"])
+    def health():
+        return {"status": "ok"}
+
+    app.include_router(documents.router)
+    app.include_router(search.router)
+    return app
+
+
+app = create_app()

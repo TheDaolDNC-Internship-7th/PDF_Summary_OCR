@@ -1,0 +1,155 @@
+// 화면 흐름 (화면 정의서 2장): SCR-01 업로드 → SCR-02 처리 중 → 성공: SCR-03/04 결과 · 실패: 오류 → 다시 시도
+//                              SCR-05 문서 목록 → 저장된 결과 열기(다시 요약하지 않음)
+import { useCallback, useEffect, useState } from 'react'
+import { ApiError, api, toApiError } from './api/client'
+import type { ClientConfig, DocumentDetail, LlmChoice } from './api/types'
+import { DocumentList } from './components/DocumentList'
+import { Header, type Tab } from './components/Header'
+import { KeywordView } from './components/KeywordView'
+import { PdfPreview } from './components/PdfPreview'
+import { ErrorState, Processing, type Stage } from './components/Processing'
+import { SummaryView } from './components/SummaryView'
+import { UploadCard } from './components/UploadCard'
+import { DEFAULT_EXTS, checkFile } from './lib/files'
+import { MSG } from './messages'
+
+type Job =
+  | { stage: 'idle'; docId?: number }                                     // docId: 목록에서 연 '요약 전' 문서
+  | { stage: Stage; docId?: number; uploadPct: number; startedAt: number }
+  | { stage: 'error'; docId?: number; error: ApiError }
+  | { stage: 'done'; docId: number }
+
+export default function App() {
+  const [tab, setTab] = useState<Tab>('upload')
+  const [cfg, setCfg] = useState<ClientConfig | null>(null)
+  const [cfgError, setCfgError] = useState<string | null>(null)
+  const [file, setFile] = useState<File | null>(null)
+  const [fileError, setFileError] = useState<string | null>(null)
+  const [preview, setPreview] = useState({ pages: 1, needsOcr: false })
+  const [llm, setLlm] = useState<LlmChoice>('local')
+  const [job, setJob] = useState<Job>({ stage: 'idle' })
+  const [result, setResult] = useState<DocumentDetail | null>(null)
+  const [resultTab, setResultTab] = useState<'summary' | 'keywords'>('summary')
+  const [toast, setToast] = useState<string | null>(null)
+
+  const loadConfig = useCallback(() => {
+    api.config().then((c) => { setCfg(c); setCfgError(null) }).catch((e) => setCfgError(toApiError(e).message))
+  }, [])
+  useEffect(loadConfig, [loadConfig])
+
+  const busy = job.stage === 'uploading' || job.stage === 'extracting' || job.stage === 'summarizing'
+  const allowed = cfg?.allowed_exts ?? DEFAULT_EXTS
+  const maxMb = cfg?.max_upload_mb ?? 20
+  const timeoutS = cfg?.ai_timeout_s ?? 600
+
+  const chooseFile = (f: File) => {
+    const err = checkFile(f, allowed, maxMb)                 // 고르는 즉시 형식·크기 검사 (MSG-01/02)
+    setFileError(err)
+    setFile(err ? null : f)
+    setResult(null)
+    setJob({ stage: 'idle' })
+    setResultTab('summary')
+  }
+
+  /** 요약하기 / 다시 시도. summaryOnly: 업로드가 이미 끝났으면 IF-02 만 다시 */
+  const run = async (summaryOnly: boolean) => {
+    let docId = summaryOnly ? job.docId : undefined
+    const startedAt = Date.now()
+    try {
+      if (docId === undefined) {
+        if (!file) return
+        setJob({ stage: 'uploading', uploadPct: 0, startedAt })
+        const up = await api.upload(file, {
+          timeoutMs: (timeoutS * Math.max(1, preview.pages) + 60) * 1000,
+          onProgress: (pct) => setJob((j) => (j.stage === 'uploading' ? { ...j, uploadPct: pct } : j)),
+          onUploaded: () => setJob((j) => (j.stage === 'uploading' ? { ...j, stage: 'extracting' } : j)),
+        })
+        docId = up.document_id
+      }
+      const id = docId
+      setJob({ stage: 'summarizing', docId: id, uploadPct: 100, startedAt })
+      await api.summarize(id, llm, { timeoutMs: (timeoutS * 3 + 60) * 1000 })
+      const detail = await api.detail(id)
+      setResult(detail)
+      setResultTab('summary')
+      setJob({ stage: 'done', docId: id })
+      setToast(MSG['MSG-08'])
+      setTimeout(() => setToast(null), 2500)
+    } catch (e) {
+      setJob({ stage: 'error', docId, error: toApiError(e, docId === undefined ? 'MSG-03' : 'MSG-04') })
+    }
+  }
+
+  const reset = () => {
+    setFile(null); setFileError(null); setResult(null); setJob({ stage: 'idle' }); setResultTab('summary')
+  }
+
+  /** 문서 목록에서 열기: 저장된 결과를 불러온다 (다시 요약하지 않음) */
+  const openSaved = async (id: number, name: string) => {
+    setTab('upload')
+    setFileError(null)
+    try {
+      const detail = await api.detail(id)
+      setResult(detail.summary ? detail : null)
+      setJob(detail.summary ? { stage: 'done', docId: id } : { stage: 'idle', docId: id })
+      setResultTab('summary')
+      api.original(id, name).then(setFile).catch(() => setFile(null))  // 원본 미리보기 (실패해도 결과는 보임)
+    } catch (e) {
+      setJob({ stage: 'error', error: toApiError(e) })
+    }
+  }
+
+  const canSubmit = !busy && (!!file || job.docId !== undefined) && !fileError && job.stage !== 'done'
+  const blockedReason = busy ? '처리 중입니다' : job.stage === 'done' ? "이미 요약했습니다. '새 문서 요약'으로 새로 시작하세요"
+    : !file && job.docId === undefined ? '파일을 먼저 선택하세요' : fileError ? '선택한 파일을 사용할 수 없습니다' : null
+
+  return (
+    <div className="app">
+      <Header tab={tab} onTab={setTab} fakeMode={cfg?.ai.mode === 'fake'} />
+      {cfgError && (
+        <div className="banner err">{cfgError} <button className="btn sm" onClick={loadConfig}>다시 연결</button></div>
+      )}
+      {toast && <div className="toast">{toast}</div>}
+
+      {tab === 'list' ? (
+        <DocumentList onOpen={openSaved} />
+      ) : (
+        <>
+          <UploadCard
+            file={file} fileError={fileError} accept={allowed} llm={llm} llmStates={cfg?.ai.llm ?? null}
+            busy={busy} canSubmit={canSubmit} submitBlockedReason={blockedReason}
+            onFile={chooseFile} onLlm={setLlm}
+            // 업로드가 끝난 문서(목록에서 연 요약 전 문서, 요약 실패 후 모델을 바꾼 경우)는 요약(IF-02)만 다시
+            onSubmit={() => run(job.docId !== undefined && (job.stage === 'idle' || job.stage === 'error'))}
+          />
+          <div className="workspace">
+            <aside className="card preview-card">
+              <PdfPreview key={file ? `${file.name}:${file.size}:${file.lastModified}` : "none"} file={file} onInfo={setPreview} />
+            </aside>
+            <main className="card result-card">
+              {job.stage === 'idle' && !result && (
+                <div className="placeholder">
+                  {job.docId !== undefined ? '아직 요약하지 않은 문서입니다. 요약하기를 누르세요.'
+                    : '파일을 선택하고 요약하기를 누르면 여기에 결과가 나옵니다.'}
+                </div>
+              )}
+              {(job.stage === 'uploading' || job.stage === 'extracting' || job.stage === 'summarizing') && (
+                <Processing stage={job.stage} uploadPct={job.uploadPct} needsOcr={preview.needsOcr} startedAt={job.startedAt} />
+              )}
+              {job.stage === 'error' && <ErrorState error={job.error} onRetry={() => run(job.docId !== undefined)} />}
+              {job.stage === 'done' && result && (
+                <>
+                  <div className="result-tabs">
+                    <button className={resultTab === 'summary' ? 'active' : ''} onClick={() => setResultTab('summary')}>요약</button>
+                    <button className={resultTab === 'keywords' ? 'active' : ''} onClick={() => setResultTab('keywords')}>키워드</button>
+                  </div>
+                  {resultTab === 'summary' ? <SummaryView doc={result} onNew={reset} /> : <KeywordView doc={result} />}
+                </>
+              )}
+            </main>
+          </div>
+        </>
+      )}
+    </div>
+  )
+}

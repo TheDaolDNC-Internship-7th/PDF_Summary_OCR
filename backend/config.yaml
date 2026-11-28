@@ -1,0 +1,80 @@
+# PDF Brief AI 백엔드 설정 (NFR-10: 모델·제한값을 코드 수정 없이 바꾼다)
+# 모델 항목 형식은 bench/bench.yaml 과 같다. bench 플레이그라운드에서 받은 모델 파일(HF 캐시)을 그대로 쓴다.
+# 상대 경로는 backend/ 폴더 기준.
+
+server:
+  host: 127.0.0.1
+  port: 8000
+  cors_origins: ["http://localhost:3000", "http://127.0.0.1:3000"]
+
+storage:
+  data_dir: data             # SQLite DB + 업로드 원본 저장 위치
+  log_dir: logs              # 파일 로그 (NFR-08)
+
+upload:
+  max_mb: 20                 # FR-01 최대 크기
+  allowed_exts: [".pdf", ".png", ".jpg", ".jpeg", ".tif", ".tiff"]
+
+extract:
+  min_text_chars: 20         # 페이지 텍스트 레이어가 이보다 짧으면 스캔 페이지로 보고 OCR (FR-04)
+  render_dpi: 150            # OCR 용 페이지 렌더 해상도
+  max_side: 1600             # OCR 이미지 최대 변(px)
+  max_pages: 50              # 문서당 처리 최대 페이지
+
+ai:
+  mode: local                # local | fake (fake = 모델 없이 고정 응답, 화면/API 개발용). 환경변수 PDFBRIEF_FAKE_AI=1 이 우선
+  timeout_s: 600             # AI 호출 1회 제한 시간 (NFR-02). 넘으면 MSG-04
+  # llama.cpp 서버 공통 설정 (bench.yaml 의 llamacpp 와 같은 의미)
+  llamacpp:
+    server_bin: ""           # 비우면 PATH 의 llama-server (환경변수 LLAMA_SERVER 우선)
+    ctx: 8192
+    max_loaded: 1            # 동시에 띄울 모델 수. RAM 16GB CPU 환경이면 2~3 으로 올리면 단계 전환이 빨라짐
+    startup_timeout: 600
+    extra_args: []           # GPU 없는 PC 는 ["-ngl", "0"] (CPU 전용, NFR-03)
+
+  # OCR: 위에서부터 사용 가능한 첫 모델을 쓴다 (전용 빌드가 없으면 다음 후보로)
+  ocr:
+    - name: unlimited-ocr-2:Q6_K
+      server: ../bench/.vendor/llama.cpp/build/bin/llama-server
+      gguf: hf://AtomicChat/Unlimited-OCR-2-GGUF/Unlimited-OCR-2-AD-Q6_K.gguf
+      mmproj: hf://AtomicChat/Unlimited-OCR-2-GGUF/mmproj-Unlimited-OCR-2-F16.gguf
+      prompt: ""             # 이미지만 전송 (출력의 레이아웃 태그는 백엔드가 제거)
+      options: {temperature: 0, max_tokens: 4096}
+    - name: gemma-4-e2b:UD-Q4_K_XL (vision)
+      gguf: hf://unsloth/gemma-4-E2B-it-GGUF/gemma-4-E2B-it-UD-Q4_K_XL.gguf
+      mmproj: hf://unsloth/gemma-4-E2B-it-GGUF/mmproj-F16.gguf
+      think: false
+      prompt: |
+        이 문서 이미지에 있는 모든 텍스트를 읽는 순서대로 빠짐없이 그대로 옮겨 적어라.
+        설명, 요약, 번역을 덧붙이지 말고 추출한 텍스트만 출력하라.
+      options: {temperature: 0, max_tokens: 4096}
+
+  # 요약·키워드 LLM (FR-07: local / openai 중 선택)
+  llm:
+    local:
+      name: gemma-4-e2b:UD-Q4_K_XL
+      gguf: hf://unsloth/gemma-4-E2B-it-GGUF/gemma-4-E2B-it-UD-Q4_K_XL.gguf
+      think: false
+      options: {temperature: 0.2, max_tokens: 2048}
+    openai:                  # ChatGPT. OPENAI_API_KEY(.env)가 있어야 화면에서 선택 가능
+      name: gpt-4o-mini
+      backend: openai
+      model: gpt-4o-mini
+      base_url: https://api.openai.com/v1
+      options: {temperature: 0.2, max_tokens: 2048}
+
+  # 유사 문서 검색용 임베딩 (FR-14)
+  embedding:
+    name: bge-m3:Q8_0
+    gguf: hf://ggml-org/bge-m3-Q8_0-GGUF/bge-m3-q8_0.gguf
+
+summary:
+  chunk_chars: 6000          # 이보다 긴 문서는 나눠 요약한 뒤 합친다 (FR-06)
+  max_chars: 60000           # 요약에 쓰는 최대 글자 수
+  key_points: "3~5"          # 핵심 내용 항목 수
+  keywords: "5~10"           # 핵심 키워드 수
+
+search:
+  page_size: 10              # 목록 한 페이지 건수 (SCR-05)
+  chunk_chars: 800           # 임베딩 청크 크기
+  top_k: 10

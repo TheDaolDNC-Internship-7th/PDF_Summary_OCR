@@ -1,0 +1,205 @@
+"""API 전 구간 테스트 (IF-01 ~ IF-06, FR·MSG 대응)."""
+from __future__ import annotations
+
+import json
+
+import pymupdf
+
+from app.services.ai import FakeAI
+from conftest import upload
+
+
+# ------------------------------------------------------------- IF-01 업로드·추출
+def test_upload_digital_pdf_uses_text_layer(client, digital_pdf):
+    r = upload(client, digital_pdf, "사내 보고서.pdf")
+    assert r.status_code == 200, r.text
+    j = r.json()
+    assert j["page_count"] == 2 and j["ocr_used"] is False and j["ocr_pages"] == []
+    detail = client.get(f"/api/documents/{j['document_id']}").json()
+    assert "디지털화" in detail["text"] and detail["pages"][0]["source"] == "text_layer"
+
+
+def test_upload_scanned_pdf_uses_ocr_and_strips_layout_tags(client, scanned_pdf):
+    j = upload(client, scanned_pdf, "scan.pdf").json()
+    assert j["ocr_used"] is True and j["ocr_pages"] == [1, 2]
+    text = client.get(f"/api/documents/{j['document_id']}").json()["text"]
+    assert "가짜 OCR" in text and "<BLOCK>" not in text and "[10, 10" not in text
+
+
+def test_upload_image(client, scan_png):
+    j = upload(client, scan_png, "photo.jpg").json()
+    assert j["page_count"] == 1 and j["ocr_used"] is True
+
+
+def test_reject_wrong_extension(client):
+    r = upload(client, b"hello", "note.txt")
+    assert r.status_code == 415 and r.json()["error"]["msg_id"] == "MSG-01"
+
+
+def test_reject_renamed_file_by_signature(client):
+    r = upload(client, b"just text, not a pdf at all", "fake.pdf")          # NFR-06
+    assert r.status_code == 415 and r.json()["error"]["msg_id"] == "MSG-01"
+
+
+def test_reject_too_large(make_client, digital_pdf):
+    with make_client(patch={"upload": {"max_mb": 0.001}}) as c:
+        r = upload(c, digital_pdf, "big.pdf")
+    assert r.status_code == 413 and r.json()["error"]["msg_id"] == "MSG-02"
+
+
+def test_broken_pdf_is_extract_failure(client):
+    r = upload(client, b"%PDF-1.7\n garbage garbage", "broken.pdf")
+    assert r.status_code == 422 and r.json()["error"]["msg_id"] == "MSG-03"
+
+
+# ------------------------------------------------------------- IF-02 요약
+def test_summary_structure_and_keyword_pages(client, digital_pdf):
+    doc = upload(client, digital_pdf, "r.pdf").json()["document_id"]
+    r = client.post(f"/api/documents/{doc}/summary", json={"llm": "local"})
+    assert r.status_code == 200, r.text
+    j = r.json()
+    assert j["summary"]["overview"] and len(j["summary"]["key_points"]) >= 1 and "conclusion" in j["summary"]
+    assert j["keywords"] and all({"word", "category", "pages"} <= set(k) for k in j["keywords"])
+    assert any(k["pages"] for k in j["keywords"]), "키워드 페이지 위치가 계산돼야 함"
+    detail = client.get(f"/api/documents/{doc}").json()                       # FR-12 저장 확인
+    assert detail["summary"] == j["summary"] and detail["llm"] == "local"
+
+
+def test_summary_accepts_ollama_alias(client, digital_pdf):
+    doc = upload(client, digital_pdf, "r.pdf").json()["document_id"]
+    assert client.post(f"/api/documents/{doc}/summary", json={"llm": "ollama"}).json()["llm"] == "local"
+
+
+def test_summary_404(client):
+    r = client.post("/api/documents/999/summary", json={})
+    assert r.status_code == 404
+
+
+class CountingAI(FakeAI):
+    def __init__(self):
+        self.calls = []
+
+    def chat(self, llm, system, prompt, schema=None):
+        self.calls.append(bool(schema))
+        return super().chat(llm, system, prompt, schema)
+
+
+def test_long_document_is_summarized_in_chunks(make_client, digital_pdf):       # FR-06
+    ai = CountingAI()
+    with make_client(ai=ai, patch={"summary": {"chunk_chars": 200}}) as c:
+        doc = upload(c, digital_pdf, "r.pdf").json()["document_id"]
+        assert c.post(f"/api/documents/{doc}/summary", json={}).status_code == 200
+    assert ai.calls.count(False) >= 2 and ai.calls[-1] is True, ai.calls      # 조각 메모 여러 번 → 마지막 JSON
+
+
+class BrokenOnceAI(FakeAI):
+    def __init__(self):
+        self.n = 0
+
+    def chat(self, llm, system, prompt, schema=None):
+        self.n += 1
+        if self.n == 1:
+            return "죄송합니다, JSON 이 아닙니다", "fake-llm"
+        return super().chat(llm, system, prompt, schema)
+
+
+def test_summary_retries_when_json_broken(make_client, digital_pdf):
+    with make_client(ai=BrokenOnceAI()) as c:
+        doc = upload(c, digital_pdf, "r.pdf").json()["document_id"]
+        assert c.post(f"/api/documents/{doc}/summary", json={}).status_code == 200
+
+
+class FailingAI(FakeAI):
+    def __init__(self, exc):
+        self.exc = exc
+
+    def chat(self, *a, **k):
+        raise self.exc
+
+
+def test_ai_failure_maps_to_msg04(make_client, digital_pdf):
+    from app.errors import AIFailed, AITimeout
+    for exc, status in ((AIFailed("down"), 502), (AITimeout("slow"), 504)):
+        with make_client(ai=FailingAI(exc)) as c:
+            doc = upload(c, digital_pdf, "r.pdf").json()["document_id"]
+            r = c.post(f"/api/documents/{doc}/summary", json={})
+        assert r.status_code == status and r.json()["error"]["msg_id"] == "MSG-04"
+
+
+# ------------------------------------------------------------- IF-03 목록·검색
+def _seed(client, digital_pdf, scanned_pdf):
+    a = upload(client, digital_pdf, "디지털화 계획.pdf").json()["document_id"]
+    b = upload(client, scanned_pdf, "스캔본.pdf").json()["document_id"]
+    for d in (a, b):
+        client.post(f"/api/documents/{d}/summary", json={})
+    return a, b
+
+
+def test_list_newest_first_and_search(client, digital_pdf, scanned_pdf):
+    a, b = _seed(client, digital_pdf, scanned_pdf)
+    j = client.get("/api/documents").json()
+    assert [i["document_id"] for i in j["items"]] == [b, a] and j["total"] == 2 and j["page_size"] == 10
+    assert [i["document_id"] for i in client.get("/api/documents", params={"q": "계획"}).json()["items"]] == [a]
+    kw = client.get(f"/api/documents/{a}").json()["keywords"][0]["word"]
+    assert a in [i["document_id"] for i in client.get("/api/documents", params={"q": kw}).json()["items"]]
+    assert client.get("/api/documents", params={"q": "없는단어xyz"}).json()["items"] == []
+
+
+def test_list_pagination(make_client, digital_pdf):
+    with make_client(patch={"search": {"page_size": 2}}) as c:
+        for i in range(5):
+            upload(c, digital_pdf, f"d{i}.pdf")
+        p3 = c.get("/api/documents", params={"page": 3}).json()
+    assert p3["total"] == 5 and len(p3["items"]) == 1
+
+
+# ------------------------------------------------------------- IF-05 다운로드
+def test_download_txt_and_pdf(client, digital_pdf):
+    doc = upload(client, digital_pdf, "사내 보고서.pdf").json()["document_id"]
+    s = client.post(f"/api/documents/{doc}/summary", json={}).json()
+    t = client.get(f"/api/documents/{doc}/download", params={"format": "txt"})
+    assert t.status_code == 200 and "%EC%82%AC%EB%82%B4" in t.headers["content-disposition"]  # 사내 (UTF-8 파일명)
+    assert "_summary.txt" in t.headers["content-disposition"]
+    body = t.content.decode("utf-8-sig")
+    assert "■ 개요" in body and s["summary"]["overview"][:10] in body and "■ 핵심 키워드" in body
+    p = client.get(f"/api/documents/{doc}/download", params={"format": "pdf"})
+    assert p.status_code == 200 and p.content[:5] == b"%PDF-"
+    with pymupdf.open(stream=p.content, filetype="pdf") as d:
+        assert "개요" in "".join(pg.get_text() for pg in d)                    # 한글이 글자로 들어갔는지
+
+
+def test_download_before_summary_is_error(client, digital_pdf):
+    doc = upload(client, digital_pdf, "r.pdf").json()["document_id"]
+    assert client.get(f"/api/documents/{doc}/download").status_code == 400
+
+
+def test_original_file(client, digital_pdf):
+    doc = upload(client, digital_pdf, "r.pdf").json()["document_id"]
+    r = client.get(f"/api/documents/{doc}/file")
+    assert r.status_code == 200 and r.content == digital_pdf
+
+
+# ------------------------------------------------------------- IF-06 유사 문서
+def test_similar_search(client, digital_pdf, scanned_pdf):
+    a, b = _seed(client, digital_pdf, scanned_pdf)                            # 요약 후 백그라운드 색인
+    j = client.get("/api/search/similar", params={"q": "문서 디지털화 추진 계획과 검색 시간 단축"}).json()
+    assert j["indexed_documents"] == 2 and j["items"][0]["document_id"] == a
+    assert all(0 <= i["score"] <= 1.0001 for i in j["items"])
+    by_doc = client.get("/api/search/similar", params={"document_id": a}).json()
+    assert [i["document_id"] for i in by_doc["items"]] == [b]                # 자기 자신 제외
+
+
+def test_similar_requires_query(client):
+    assert client.get("/api/search/similar").status_code == 400
+
+
+def test_config_endpoint(client):
+    j = client.get("/api/config").json()
+    assert j["max_upload_mb"] == 20 and ".pdf" in j["allowed_exts"] and j["ai"]["mode"] == "fake"
+    assert j["ai"]["llm"]["local"]["available"] is True
+
+
+def test_fake_summary_uses_document_not_prompt(client, digital_pdf):
+    doc = upload(client, digital_pdf, "r.pdf").json()["document_id"]
+    s = client.post(f"/api/documents/{doc}/summary", json={}).json()["summary"]
+    assert "JSON" not in s["overview"] and "디지털화" in s["overview"] + json.dumps(s, ensure_ascii=False)

@@ -1,5 +1,28 @@
 # DEVLOG.md
 
+## v0.04 (예정) — 2026-11-28 · 완성 프로그램 1차 (프론트·백엔드·3모델 연결)
+- 근거 문서 반영: 요구사항 정의서(FR/NFR/IF), 화면 정의서(SCR/MSG) → DEV_PLAN Phase 2~4 재구성, PRD·ARCHITECTURE 갱신
+- `backend/` (FastAPI): IF-01~06 + 설정/원본/재색인 API, SQLite(문서·페이지·요약·키워드·청크), 파일 서명 검증, 텍스트 레이어 우선 + OCR,
+  분할 요약(map→reduce) + JSON 스키마 강제, 키워드 페이지 계산, 임베딩 유사 검색, .txt/.pdf(한글 폰트) 다운로드, 파일 로그, 가짜 AI 모드
+- 3모델 연결: bench 의 `model_bench` 를 path 의존성으로 재사용 (llama-server 자동 기동, 설정 주입 `llamacpp.configure`, `Client(timeout=)`)
+- `frontend/` (React+TS+Vite): SCR-01~05, Axios 공통 인스턴스에서 오류→MSG 변환, pdf.js 미리보기·스캔 판별, 키워드 하이라이트/필터/위치 이동
+- 테스트: backend pytest 32, frontend vitest 10, 화면 스모크(헤드리스 Chrome) 23 — 모두 가짜 AI. 실제 모델 확인은 사용자
+- README.md (설치·실행, NFR-09), `app.models_cli` (모델 상태·다운로드)
+- 상세: `report/2026-11-28-app-v1.md`
+
+## v0.03 (예정) — 2026-11-27 · Unlimited-OCR-2 실행
+- 빌드 스크립트 수정: cmake 등 도구 확인, 패치 버전 고정(rev e9f7f4388b) + sha256 검증, 재실행 시 vendor 트리 초기화
+  - 원인: 패치 저장소가 11-01 Vulkan 최적화로 패치를 갱신해 모델카드 해시와 불일치 → 원본으로 고정
+- Unlimited-OCR-2 Q6_K 측정(M1 Pro): 샘플 3종 CER 0%, 9~18 s/page, GPU ~3.9GB
+- 3GB용 설정 `unlimited-ocr-2:Q4_K (3GB)` 추가 (Q4_K, ctx 4096, 비전 모듈 CPU) → GPU ~2.1GB
+- OCR 정규화: Unlimited-OCR-2 `<BLOCK>종류[좌표]<FORK>`, DeepSeek-OCR `<|ref|>종류<|/ref|>` 블록 이름 제거 (기존 결과 CER 재계산)
+- `--no-mmproj-offload` 시 비전 모듈을 GPU 가 아닌 RAM 메모리로 집계
+- llama-server 로그 파일명에 포트 추가 (CLI·플레이그라운드 동시 실행 시 덮어쓰기 방지)
+- 상세: `report/2026-11-27-unlimited-ocr-2.md`
+- (피드백 반영) 플레이그라운드 OCR 프롬프트 입력: 기본값 / 영문·한국어 '글자만 그대로' 프리셋 / 직접 입력, 사용 프롬프트를 결과에 기록하고
+  대시보드에서 `모델 · 프롬프트 이름` 으로 구분. CLI `bench ocr -p "<프롬프트>"`
+- 규칙 추가(CLAUDE.md): Claude 는 모델을 직접 실행해 측정하지 않음 — 측정은 사용자가 함
+
 ## v0.01 (예정) — 2026-11-27 · 모델 선정용 단위 테스트 하네스
 - `bench/` 추가: OCR·임베딩·요약 LLM 후보를 교체하며 입출력·성능(정확도/시간/자원)을 측정하는 pytest + CLI + Streamlit 대시보드
 - Ollama + OpenAI 호환(llama-server) 백엔드 지원 — Unlimited-OCR-2 가 Ollama 미지원이라 필요

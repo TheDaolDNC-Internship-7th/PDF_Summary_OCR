@@ -1,0 +1,106 @@
+// SCR-04 키워드 분류 결과: 분류별 색 칩 · 범례 · 원문/요약문 하이라이트 · 칩 필터 · 번호 → 원문 위치 이동 (FR-05, FR-08)
+import { useMemo, useRef, useState } from 'react'
+import type { DocumentDetail } from '../api/types'
+import { categoryColors, firstOccurrences } from '../lib/keywords'
+import { Highlighted } from './Highlighted'
+
+export function KeywordView({ doc }: { doc: DocumentDetail }) {
+  const [selected, setSelected] = useState<number | null>(null)
+  const original = useRef<HTMLDivElement>(null)
+  const colors = useMemo(() => categoryColors(doc.keywords), [doc.keywords])
+  const s = doc.summary!
+
+  const byCategory = useMemo(() => {
+    const m = new Map<string, number[]>()
+    doc.keywords.forEach((k, i) => m.set(k.category, [...(m.get(k.category) ?? []), i]))
+    return m
+  }, [doc.keywords])
+
+  // 번호 클릭 → 원문 패널에서 키워드가 처음 나온 곳(없으면 등장 페이지)으로 스크롤하고 잠깐 강조
+  const [flash, setFlash] = useState<{ kw: number; page: number | null } | null>(null)
+  const jump = (kw: number) => {
+    const box = original.current
+    const mark = document.getElementById(`orig-kw-${kw}`)
+    const target = mark ?? document.getElementById(`orig-page-${doc.keywords[kw].pages[0]}`)
+    if (!box || !target) return
+    box.scrollTo({ top: target.offsetTop - box.offsetTop - box.clientHeight / 3, behavior: 'smooth' })
+    setSelected(kw)
+    setFlash({ kw, page: mark ? null : doc.keywords[kw].pages[0] ?? null })
+    setTimeout(() => setFlash(null), 1400)
+  }
+
+  const marker = (kw: number) => (
+    <button className="kw-no" onClick={() => jump(kw)} title="원문의 해당 위치로 이동">{kw + 1}</button>
+  )
+  // 원문(페이지 순)과 요약문(개요 → 핵심 내용 → 결론 순)에서 각 키워드가 처음 나오는 조각
+  const origFirsts = useMemo(() => firstOccurrences(doc.pages.map((p) => p.text), doc.keywords), [doc])
+  const sumTexts = [s.overview, ...s.key_points.flatMap((p) => [p.title, p.description]), s.conclusion]
+  const sumFirsts = firstOccurrences(sumTexts, doc.keywords)
+  const kp = (i: number, part: 0 | 1) => sumFirsts[1 + i * 2 + part]
+
+  return (
+    <div className="keywords">
+      <div className="chip-bar">
+        <div className="chips">
+          {[...byCategory.entries()].map(([cat, idxs]) => idxs.map((i) => {
+            const c = colors.get(cat)!
+            const k = doc.keywords[i]
+            return (
+              <button
+                key={i}
+                className={`chip${selected === i ? ' on' : ''}${selected !== null && selected !== i ? ' dim' : ''}`}
+                style={{ background: c.bg, color: c.fg, borderColor: c.fg }}
+                onClick={() => setSelected(selected === i ? null : i)}
+                title={`${cat} · ${k.pages.length ? `p.${k.pages.join(', ')}` : '원문에서 정확히 일치하는 표현 없음'}\n클릭하면 이 키워드만 강조, 다시 누르면 전체`}
+              >
+                <span className="chip-no">{i + 1}</span>{k.word}
+              </button>
+            )
+          }))}
+        </div>
+        <div className="legend">
+          {[...colors.entries()].map(([cat, c]) => (
+            <span key={cat}><i style={{ background: c.bg, borderColor: c.fg }} />{cat}</span>
+          ))}
+        </div>
+      </div>
+
+      <div className="two-col">
+        <div className="pane">
+          <div className="pane-title">원문</div>
+          <div className="pane-body" ref={original}>
+            {doc.pages.map((p, pi) => (
+              <section key={p.page_no} id={`orig-page-${p.page_no}`} className={`page-text${flash?.page === p.page_no ? ' flash' : ''}`}>
+                <div className="page-label">p.{p.page_no}{p.source === 'ocr' && <span className="badge">OCR</span>}</div>
+                <div className="pre">
+                  <Highlighted text={p.text} keywords={doc.keywords} colors={colors} selected={selected}
+                    firstId={(kw) => `orig-kw-${kw}`} firsts={origFirsts[pi]} flash={flash?.page === null ? flash.kw : null} />
+                </div>
+              </section>
+            ))}
+          </div>
+        </div>
+        <div className="pane">
+          <div className="pane-title">요약문</div>
+          <div className="pane-body">
+            <h4>개요</h4>
+            <p><Highlighted text={s.overview} keywords={doc.keywords} colors={colors} selected={selected} afterFirst={marker} firsts={sumFirsts[0]} /></p>
+            <h4>핵심 내용</h4>
+            <ol className="points">
+              {s.key_points.map((p, i) => (
+                <li key={i}>
+                  <strong><Highlighted text={p.title} keywords={doc.keywords} colors={colors} selected={selected} afterFirst={marker} firsts={kp(i, 0)} /></strong>
+                  {' — '}
+                  <Highlighted text={p.description} keywords={doc.keywords} colors={colors} selected={selected} afterFirst={marker} firsts={kp(i, 1)} />
+                </li>
+              ))}
+            </ol>
+            <h4>결론</h4>
+            <p><Highlighted text={s.conclusion} keywords={doc.keywords} colors={colors} selected={selected} afterFirst={marker} firsts={sumFirsts[sumFirsts.length - 1]} /></p>
+            <div className="muted small">번호를 누르면 원문의 해당 위치로 이동합니다.</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}

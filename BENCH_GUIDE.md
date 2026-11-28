@@ -148,6 +148,9 @@ $env:BENCH_HOST="GTX1060-3GB"; uv run streamlit run app/playground.py
   - **임베딩**: `검색 정확도 (1등 적중률)` — 1에 가까울수록 정확
   - **요약**: `핵심 키워드 포함률`, `전체 소요 시간`
   - **공통**: `필요 GPU 메모리 (MB)` — **GTX 1060(3GB)은 약 2,500MB 이하**여야 여유 있게 돌아갑니다
+- **OCR 프롬프트 바꿔보기**: OCR 의 ③ 입력 아래 **프롬프트** 에서 모델에게 함께 보낼 지시문을 고를 수 있습니다.
+  - `모델 기본값` / `글자만 그대로 (영문 지시)` / `글자만 그대로 (한국어 지시)` / `직접 입력`. 내용은 고쳐서 쓸 수 있습니다.
+  - 기본값이 아닌 프롬프트로 실행한 결과는 대시보드에 `모델 · 프롬프트 이름` 으로 따로 나와서 프롬프트별 비교가 됩니다.
 - **실제 서비스 흐름 체험**: OCR 실행 → 태스크를 `요약 LLM` 으로 바꾸고 입력에서 `방금 한 OCR 결과` 선택 → 실행
 
 ---
@@ -210,11 +213,22 @@ Unlimited-OCR-2 는 일반 llama.cpp 로는 실행되지 않고, **전용 패치
 사이드바에 "전용 llama-server 가 없음" 이 뜨는 이유입니다.
 
 ```bash
+# 준비물 (처음 한 번)
+xcode-select --install               # Mac: C++ 컴파일러 (이미 있으면 "already installed" 메시지)
+brew install cmake                   # Mac: 빌드 도구     (Linux: sudo apt install build-essential cmake git)
+
 cd bench
-bash scripts/unlimited_ocr.sh        # Mac/Linux. git, cmake, C++ 컴파일러 필요 (Mac: xcode-select --install)
+bash scripts/unlimited_ocr.sh        # 약 5분. 마지막에 "✅ 빌드 완료" 가 나오면 성공
 ```
 
 - 빌드가 끝나면 다른 모델과 똑같이 **모델 설치 탭에서 받기 → 실행** 하면 됩니다.
+- 후보가 두 가지입니다:
+  - `unlimited-ocr-2:Q6_K` — 기본. GPU 메모리 약 3.9GB 필요 (M1 16GB 용)
+  - `unlimited-ocr-2:Q4_K (3GB)` — **GTX 1060 3GB 용**. GPU 약 2.1GB. 이미지 인코딩을 CPU 에서 해서 느립니다
+- 출력에 `<BLOCK>title[좌표]<FORK>` 같은 레이아웃 표시가 섞여 나오는 것은 정상입니다 (글자 오류율 계산 때는 자동으로 무시).
+  이 모델은 기본값이 '지시문 없이 이미지만 보내기'라서 이렇게 나옵니다. 글자만 받고 싶으면 OCR **프롬프트**에서
+  `글자만 그대로 (영문 지시)` 를 골라 실행해 보세요.
+- 스크립트는 검증된 패치 버전만 받고, 파일 내용(해시)이 다르면 빌드하지 않고 멈춥니다.
 - 패치는 외부 커뮤니티가 만든 코드입니다. 빌드 전에 `bench/.vendor/unlimited-ocr2.patch` 를 팀에서 한 번 확인하세요.
 - Windows 는 WSL2(우분투)에서 위 스크립트를 쓰거나, CUDA Toolkit + Visual Studio 로 직접 빌드해야 해서 난이도가 높습니다.
 
@@ -233,7 +247,10 @@ Ollama 앱이 켜져 있으면 설치된 Ollama 모델이 사이드바 목록에
    - 같은 파일을 여러 명이 고치므로 pull 할 때 충돌이 나면 **양쪽 줄을 모두 남기면** 됩니다 (한 줄 = 실행 1회).
 4. 메신저로 공유할 때는 대시보드의 **📄 공유용 HTML 리포트 만들기** → `bench/results/report.html` 파일을 보내세요.
 
-**권장 측정 방법**: 같은 모델을 2~3번 실행하세요. 첫 실행에는 로딩 시간이 섞이고, 대시보드는 여러 번의 평균을 보여줍니다.
+**권장 측정 방법**
+- 같은 모델을 2~3번 실행하세요. 첫 실행에는 로딩 시간이 섞이고, 대시보드는 여러 번의 평균을 보여줍니다.
+- **측정할 때는 한 곳에서만 실행하세요.** 플레이그라운드 창을 두 개 띄우거나, 플레이그라운드와 명령어(`bench`)를 동시에 돌리면
+  모델 두 개가 GPU 를 나눠 써서 속도가 몇 배로 느리게 기록됩니다.
 
 ---
 
@@ -244,6 +261,9 @@ Ollama 앱이 켜져 있으면 설치된 Ollama 모델이 사이드바 목록에
 | `llama-server 미설치` | 1-3 을 다시 확인. 설치 후 **터미널을 새로 열고** 플레이그라운드를 다시 띄우세요. |
 | `모델 파일 미설치` | 📦 모델 설치 탭에서 `⬇ 받기` |
 | `전용 llama-server 가 없음` | Unlimited-OCR-2 등 패치 빌드가 필요한 모델 → 4-4 참고 |
+| 빌드 중 `cmake: command not found` | `brew install cmake` (Linux: `sudo apt install cmake`) 후 스크립트 다시 실행 |
+| 빌드 중 `패치 해시가 예상값과 다릅니다` | 패치 파일이 바뀌었다는 뜻. 임의로 넘기지 말고 팀에 공유해 내용 확인 |
+| 갑자기 한 번만 몇 배 느림 | 다른 창/명령에서 모델을 동시에 돌렸는지 확인 (5장 '권장 측정 방법') |
 | 첫 실행이 1분 가까이 걸림 | 정상입니다 (모델을 메모리에 올리는 중). 두 번째부터 빠릅니다. |
 | `llama-server 가 시작 중 종료됨` | 대부분 **메모리 부족**. 오류에 나온 로그 파일(`bench/.logs/…`) 마지막 줄을 확인하세요. 해결: 더 작은 양자화(Q4/Q3) 사용 · `bench.yaml` 의 `llamacpp.ctx` 를 `4096` 으로 낮추기 · 다른 프로그램(게임, 크롬 탭) 닫기 |
 | GTX 1060 에서 너무 느림 | `GPU 적재율` 이 100% 미만이면 일부를 CPU 가 계산 중입니다. 더 작은 모델/양자화를 쓰거나, 비전 모듈이 필요 없는 태스크는 비전 모듈 없이 등록하세요. |
@@ -265,6 +285,7 @@ uv run bench models                    # 후보 모델 준비 상태 확인
 uv run bench pull                      # 팀 후보 모델 파일 전부 받기 (특정 모델만: uv run bench pull bge-m3:Q8_0)
 uv run bench all -n 3                  # 모든 후보를 3번씩 측정 → results/ 에 기록
 uv run bench ocr -m "gemma-4-e2b:UD-Q4_K_XL (vision)" -i ~/Downloads/내문서.pdf
+uv run bench ocr -m unlimited-ocr-2:Q6_K -p "Transcribe all text visible in this image exactly. Output only the transcribed text, no explanations."
 uv run bench report --open             # HTML 리포트 열기
 
 uv run pytest -m "not model"           # 모델 없이 도구 자체 점검 (1초)
