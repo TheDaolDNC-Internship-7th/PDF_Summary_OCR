@@ -16,8 +16,8 @@ const EXTRACT_LABEL: Record<ExtractKind, string> = {
   text: '텍스트 추출 중…', ocr: 'OCR 인식 중…', hwp: '한글(HWP) 문서 변환 중…',
 }
 
-export function Processing({ stage, uploadPct, extractKind, startedAt }: {
-  stage: Stage; uploadPct: number; extractKind: ExtractKind; startedAt: number
+export function Processing({ stage, uploadPct, extractKind, startedAt, imageOcr = false }: {
+  stage: Stage; uploadPct: number; extractKind: ExtractKind; startedAt: number; imageOcr?: boolean
 }) {
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
@@ -42,6 +42,9 @@ export function Processing({ stage, uploadPct, extractKind, startedAt }: {
       )}
       {extractKind === 'hwp' && stage === 'extracting' && (
         <div className="muted small">한글 문서를 PDF 로 바꾼 뒤 글자를 읽습니다. 쪽수가 많으면 시간이 걸립니다.</div>
+      )}
+      {imageOcr && stage === 'extracting' && (
+        <div className="muted small">그림 속 글자도 읽는 중입니다. 그래프가 많은 문서는 몇 분 더 걸릴 수 있습니다.</div>
       )}
       <div className="muted small">처리 중에는 파일·모델 선택과 요약하기를 쓸 수 없습니다.</div>
     </div>

@@ -9,7 +9,7 @@ from rapidfuzz.distance import Levenshtein, LCSseq
 
 # ---------------------------------------------------------------- OCR 정규화
 _REF_LABEL = re.compile(r"<\|ref\|>.*?<\|/ref\|>", re.S)      # DeepSeek-OCR 계열: <|ref|>블록종류<|/ref|>
-_BLOCK_LABEL = re.compile(r"\b[A-Za-z_]+\s*\[\s*\d+(?:\.\d+)?(?:\s*,\s*\d+(?:\.\d+)?){3}\s*\]")  # Unlimited-OCR-2: title[x1,y1,x2,y2]
+_BLOCK_LABEL = re.compile(r"\b[A-Za-z_]+\s*(?:<LEVEL\d+>)?\s*\[\s*\d+(?:\.\d+)?(?:\s*,\s*\d+(?:\.\d+)?){3}\s*\]")  # Unlimited-OCR-2: title[x1,y1,x2,y2], title<LEVEL1>[...]
 _SPECIAL_TOKEN = re.compile(r"<\|[^|>]*\|>")                 # <|det|> 같은 모델 특수 토큰
 _HTML_TAG = re.compile(r"</?[a-zA-Z][^>]*>")                 # <table>, <td> ...
 _BOX = re.compile(r"\[\[?\s*\d+(?:\.\d+)?(?:\s*,\s*\d+(?:\.\d+)?){3}\s*\]?\]")  # [[x1,y1,x2,y2]]

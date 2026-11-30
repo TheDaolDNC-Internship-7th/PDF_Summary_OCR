@@ -16,6 +16,10 @@ function rows(cfg: ClientConfig): Row[] {
     status: i === activeOcr ? 'active' : m.available ? 'standby' : 'off',
     note: i === activeOcr ? '스캔 쪽·이미지 글자 인식' : m.available ? '예비 (앞 모델이 없을 때 사용)' : undefined,
   }))
+  if (cfg.ai.figure) {
+    out.push({ role: '그림 읽기', model: cfg.ai.figure, status: cfg.ai.figure.available ? 'active' : 'off',
+      note: '그래프·인포그래픽 속 글자·숫자' })
+  }
   const llm = cfg.ai.llm
   if (llm.local) out.push({ role: '요약 LLM', model: llm.local, status: llm.local.available ? 'active' : 'off', note: '로컬 모델(기본)' })
   if (llm.openai) out.push({ role: '', model: llm.openai, status: llm.openai.available ? 'standby' : 'off', note: 'ChatGPT 선택 시' })

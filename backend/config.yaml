@@ -21,6 +21,18 @@ extract:
   min_text_chars: 20         # 페이지 텍스트 레이어가 이보다 짧으면 스캔 페이지로 보고 OCR (FR-04)
   render_dpi: 150            # OCR 용 페이지 렌더 해상도
   max_side: 1600             # OCR 이미지 최대 변(px)
+  broken_text_ratio: 0.1     # 텍스트 레이어 중 깨진 문자(�·사용자 정의 영역) 비율이 이보다 크면 그 쪽은 OCR
+  image_ocr:                 # 글자가 있는 쪽 안의 그림(그래프·캡처)만 영역 OCR — PDF 구조 분석, 모델 불필요
+    enabled: false           # 기본은 끔 (그래프가 많으면 느림). 화면의 '그림 속 글자도 읽기' 로 문서마다 켬
+    min_area_ratio: 0.02     # 쪽 넓이의 2% 미만 이미지는 로고·아이콘으로 보고 제외
+    min_side_pt: 40          # 짧은 변이 이보다 작으면 제외
+    repeat_pages: 3          # 이만큼 이상 쪽에 나오는 같은 이미지는 머리말·로고로 보고 제외
+    covered_chars: 20        # 이미지 위에 이미 글자(텍스트 레이어)가 이만큼 있으면 제외
+    max_regions_per_page: 8
+  figure_fill:               # OCR 결과에서 내용이 빈 그림 블록을 잘라 ai.figure 모델로 읽어 채움
+    enabled: true
+    min_area_ratio: 0.03     # 쪽의 3% 미만 그림 블록(로고·삽화)은 제외
+    max_per_page: 8
   max_pages: 300             # 문서당 최대 쪽수. 넘으면 일부만 처리하지 않고 업로드를 거절한다 (DF-02: 예전엔 50쪽 초과분을 알림 없이 버림)
 
 hwp:
@@ -57,6 +69,18 @@ ai:
         이 문서 이미지에 있는 모든 텍스트를 읽는 순서대로 빠짐없이 그대로 옮겨 적어라.
         설명, 요약, 번역을 덧붙이지 말고 추출한 텍스트만 출력하라.
       options: {temperature: 0, max_tokens: 4096}
+
+  # 그림 읽기: Unlimited-OCR-2 는 그래프·도표·인포그래픽을 '그림 블록(좌표)'로만 표시하고 안쪽 글자를 읽지 않는다
+  # (2026-11-30 원본 출력 확인). 내용이 빈 그림 블록과 '그림 속 글자도 읽기' 영역은 이 비전 모델로 읽는다.
+  figure:
+    name: gemma-4-e2b:UD-Q4_K_XL (vision)
+    gguf: hf://unsloth/gemma-4-E2B-it-GGUF/gemma-4-E2B-it-UD-Q4_K_XL.gguf
+    mmproj: hf://unsloth/gemma-4-E2B-it-GGUF/mmproj-F16.gguf
+    think: false
+    prompt: |
+      이 이미지(그래프·도표·인포그래픽)에 보이는 모든 글자와 숫자를 빠짐없이 옮겨 적어라.
+      제목, 범례, 축 이름, 항목 이름과 그 값을 짝지어 적고, 설명은 덧붙이지 마라.
+    options: {temperature: 0, max_tokens: 2048}
 
   # 요약·키워드 LLM (FR-07: local / openai 중 선택)
   llm:

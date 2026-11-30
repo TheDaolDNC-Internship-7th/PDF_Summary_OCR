@@ -7,9 +7,10 @@
 | 프론트엔드 | React 19 + TypeScript + Vite, Axios, pdf.js(미리보기) — `frontend/`, 포트 3000 | 구현 (가짜 AI 로 화면 검증) |
 | 백엔드 | Python ≥3.10, FastAPI + uvicorn, uv — `backend/`, 포트 8000 | 구현 (가짜 AI 로 API 검증) |
 | DB | **PostgreSQL 16 + pgvector 0.5+ · pg_trgm**, 드라이버 psycopg 3 (연결 풀). Docker `pgvector/pgvector:pg16`, 컨테이너 `pdfbrief-db`, 127.0.0.1:5432, 접속 정보 `.env` DATABASE_URL | D12 (D8 대체) |
-| 텍스트 추출 | PyMuPDF 텍스트 레이어 우선 → 글자 없는 페이지만 OCR. HWP/HWPX 는 rhwp 로 PDF 변환 후 같은 경로 | D3, D13 |
+| 텍스트 추출 | PyMuPDF 텍스트 레이어 우선 + 쪽 구조 분석으로 OCR 대상 선정 → OCR 이 비운 그림은 그림 읽기 모델로 채움. HWP/HWPX 는 rhwp 로 PDF 변환 후 같은 경로 | D3, D13, D14, D15 |
 | 모델 서빙 | **llama.cpp `llama-server`** (백엔드가 자동 기동/종료), GGUF. ChatGPT 는 OpenAI API(선택) | D6, D7 |
 | OCR 모델 | 1순위 Unlimited-OCR-2 Q6_K (패치 llama.cpp b11913) → 없으면 Gemma 4 E2B 비전 | 후보 (최종 선정 전) |
+| 그림 읽기 모델 | Gemma 4 E2B 비전 (`ai.figure`) — OCR 이 비워 둔 그래프·인포그래픽 블록과 '그림 속 글자도 읽기' 영역 | D15 |
 | 임베딩 모델 | bge-m3 Q8_0 (1024차원) — **유사 문서 검색(FR-14)** 용 | 후보 |
 | 요약 LLM | Gemma 4 E2B-it UD-Q4_K_XL (thinking 끔) / ChatGPT gpt-4o-mini(선택) | 후보 |
 | 모델 벤치 | `bench/` — uv, pytest, Streamlit, plotly, PyMuPDF, huggingface_hub | 구현 완료 (`BENCH_GUIDE.md`) |
@@ -145,6 +146,24 @@ documents 1─1..N pages · 1─0..1 summaries(다시 요약하면 덮어씀) ·
 - `/file` 은 HWP 면 변환 PDF 를 돌려준다(브라우저가 HWP 를 못 그림). 사이드카가 없으면 다시 변환해 저장.
 - 화면: 업로드 전에는 HWP 를 그릴 수 없어 안내 문구 → IF-01 응답 후 `/file` 로 변환 PDF 를 받아 미리보기 교체.
 - `/api/config.hwp` 로 변환기 준비 여부를 알려 변환기 없는 PC 에서는 선택 즉시 안내.
+
+### D14. PDF 구조 분석으로 OCR 대상을 고른다 (2026-11-30)
+- 배경: '글자 20자 이상 쪽은 OCR 안 함' 규칙은 본문이 있는 쪽의 그래프·캡처 속 글자를 놓치고, 빈 쪽은 OCR 로 낭비. 전부 OCR 은 너무 느림.
+- 참고: Datalab Marker (텍스트 레이어 우선 + 레이아웃 분석 후 필요한 블록만 OCR). 우리는 레이아웃 모델 대신 **PDF 내부 이미지 정보(PyMuPDF)** 로 판단 — 모델·라이선스 부담 없음.
+- 규칙: 위 DEVLOG v0.12 참고. 기준값은 `config.yaml extract.image_ocr` (min_area_ratio 2%, repeat_pages 3, covered_chars 20 …).
+- **그림 영역 OCR 은 기본 끔** (그래프 많은 통계 보고서는 89회 → 수 분 증가 추정). 화면 '그림 속 글자도 읽기 (느림)' = IF-01 폼 `image_ocr=true` 로 문서마다 켬.
+  빈 쪽 건너뛰기·띄어쓰기 복원·깨진 텍스트 레이어 감지는 항상 적용.
+- 띄어쓰기 복원: rhwp 는 공백 문자 없이 글자를 좌표에 찍음(단어 안 간격 ≤0, 단어 사이 ≈6pt@13pt) → 간격 > 글자 크기×0.25 이면 공백 삽입.
+- 한계: 통계 보고서처럼 그래프가 많은 문서는 그림 영역이 많아 느려짐. (인포그래픽 쪽이 소제목만 나오던 문제는 D15 로 해결)
+
+### D15. OCR 이 비워 둔 그림은 비전 LLM 으로 읽어 채운다 (2026-11-30)
+- 원인 (실제 모델 확인): Unlimited-OCR-2 출력은 `<BLOCK>종류[x0,y0,x1,y1]<FORK>내용` (좌표 0~1000) 이고, 그래프·도표는 `image` 블록으로 **내용 없이** 표시만 한다.
+  해상도를 올리거나 그래프만 잘라 줘도 같음 → 인포그래픽 쪽은 제목만 남고, 그림 영역 OCR 도 효과 없음.
+- 해결: OCR 출력 블록을 해석해 내용이 빈 큰 `image` 블록(쪽 넓이 3% 이상, 쪽당 최대 8개, `extract.figure_fill`)을 좌표대로 잘라 `ai.figure` 로 읽어 그 자리에 `[그림]` + 결과.
+  D14 의 그림 영역(본문 쪽 그래프)도 같은 모델로. Gemma 4 E2B 비전은 그래프 한 장을 1~6초에 값까지 정확히 읽음 (Unlimited 로 쪽 전체를 다시 읽는 것보다 빠르고 정확).
+- 처리 순서: 모든 쪽 OCR → 모아 둔 그림을 한꺼번에 그림 읽기 (llama-server 동시 1개라 모델 전환을 1번으로). 그림 읽기 실패는 로그만 남기고 그 그림만 비움.
+- 기록: `pages.source` 는 그대로(ocr / text_layer), 본문 쪽에서 채운 그림 수는 `ocr_regions`, `ocr_model` 은 쓴 모델을 ' + ' 로 연결.
+- 한계: 비전 LLM 이라 드물게 값을 잘못 읽을 수 있음(OCR 보다 환각 위험). 지도·복잡한 도식은 값과 항목 짝이 끊겨 나오기도 함 (8쪽 시도별 지도).
 
 ## 측정 결과 — llama.cpp (M1 Pro 16GB, llama.cpp build 12774, 합성 샘플)
 

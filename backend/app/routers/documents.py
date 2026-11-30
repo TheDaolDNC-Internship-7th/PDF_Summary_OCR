@@ -7,7 +7,7 @@ import uuid
 from pathlib import Path
 from urllib.parse import quote
 
-from fastapi import APIRouter, BackgroundTasks, File, Query, Request, UploadFile
+from fastapi import APIRouter, BackgroundTasks, File, Form, Query, Request, UploadFile
 from fastapi.responses import FileResponse, Response
 
 from .. import config, db
@@ -33,12 +33,13 @@ def _doc_or_404(doc_id: int) -> dict:
 
 # ------------------------------------------------------------------ IF-01
 @router.post("", response_model=UploadResponse, summary="IF-01 업로드 및 텍스트·OCR 추출")
-def upload(request: Request, file: UploadFile = File(...)):
+def upload(request: Request, file: UploadFile = File(...),
+           image_ocr: bool | None = Form(None, description="글자가 있는 쪽의 그림(그래프·캡처)도 OCR (느림). 생략하면 설정 기본값")):
     cfg = config.get()
     data = file.file.read()
     name = Path(file.filename or "upload").name
     kind = extract.validate(data, name, cfg)
-    pages, ocr_model, took, converted = extract.extract(data, kind, _ai(request), cfg)
+    pages, ocr_model, took, converted = extract.extract(data, kind, _ai(request), cfg, image_ocr=image_ocr)
 
     up_dir = config.resolve(cfg.get("storage", {}).get("data_dir", "data")) / "uploads"
     up_dir.mkdir(parents=True, exist_ok=True)
@@ -47,8 +48,9 @@ def upload(request: Request, file: UploadFile = File(...)):
     if converted is not None:                                 # HWP: 변환 PDF 를 <uuid>.pdf 로 함께 저장 (미리보기용)
         extract.preview_path(stored, kind).write_bytes(converted)
     doc_id = db.create_document(name, stored, len(data), kind, pages, ocr_model, round(took, 2))
-    ocr_pages = [p["page_no"] for p in pages if p["source"] == "ocr"]
-    log.info("upload document=%s file=%r pages=%d ocr_pages=%s extract=%.2fs", doc_id, name, len(pages), ocr_pages, took)
+    ocr_pages = [p["page_no"] for p in pages if p["source"] == "ocr" or p.get("ocr_regions")]
+    log.info("upload document=%s file=%r pages=%d ocr_pages=%s image_ocr=%s extract=%.2fs",
+             doc_id, name, len(pages), ocr_pages, image_ocr, took)
     return UploadResponse(document_id=doc_id, file_name=name, page_count=len(pages), ocr_used=bool(ocr_pages),
                           ocr_pages=ocr_pages, extract_s=round(took, 2))
 

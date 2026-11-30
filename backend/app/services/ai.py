@@ -36,6 +36,10 @@ class AIService:
     def embed(self, texts: list[str]) -> tuple[list[list[float]], str]:
         raise NotImplementedError
 
+    def figure(self, png: bytes) -> tuple[str, str]:
+        """그래프·도표·인포그래픽 이미지의 글자와 숫자 읽기 (텍스트, 모델 이름)."""
+        raise AIUnavailable("그림 읽기 모델이 설정되지 않음")
+
     def embed_model(self) -> str:
         raise NotImplementedError
 
@@ -73,6 +77,7 @@ class LocalAI(AIService):
         if "openai" in self.llm_specs:
             self.llm_specs["openai"].api_key = config.openai_key()
         self.embed_spec = self._spec(ai["embedding"]) if ai.get("embedding") else None
+        self.figure_spec = self._spec(ai["figure"]) if ai.get("figure") else None
 
     def _spec(self, d: dict):
         d = dict(d)
@@ -133,6 +138,13 @@ class LocalAI(AIService):
         g = self._call("chat", spec, lambda c: c.generate(prompt, system=system, options=opts))
         return g.text, spec.name
 
+    def figure(self, png: bytes) -> tuple[str, str]:
+        if not self.figure_spec:
+            return super().figure(png)
+        spec = self.figure_spec
+        g = self._call("figure", spec, lambda c: c.generate(spec.prompt or "", images=[png]))
+        return g.text, spec.name
+
     def embed(self, texts):
         if not self.embed_spec:
             raise AIUnavailable("임베딩 모델이 설정되지 않음")
@@ -151,6 +163,7 @@ class LocalAI(AIService):
             "ocr": [st(s) for s in self.ocr_specs],
             "llm": {k: st(v) for k, v in self.llm_specs.items()},
             "embedding": st(self.embed_spec) if self.embed_spec else None,
+            "figure": st(self.figure_spec) if self.figure_spec else None,
         }
 
     def shutdown(self):
@@ -178,7 +191,8 @@ class FakeAI(AIService):
         h = hashlib.sha1(png).hexdigest()[:6]
         return (f"<PAGE><BLOCK>title[10, 10, 300, 40]<FORK>스캔 문서 {h}\n"
                 f"<BLOCK>text[10, 50, 500, 200]<FORK>이 텍스트는 가짜 OCR 결과입니다. 실제 모델을 연결하면 이미지의 글자가 나옵니다.\n"
-                f"문서 디지털화와 검색 품질 개선을 위한 예시 문장입니다."), "fake-ocr"
+                f"문서 디지털화와 검색 품질 개선을 위한 예시 문장입니다.\n"
+                f"<BLOCK>image[100, 300, 900, 700]<FORK>\n"), "fake-ocr"
 
     def chat(self, llm, system, prompt, schema=None):
         time.sleep(self.delay_s)
@@ -197,6 +211,10 @@ class FakeAI(AIService):
             "keywords": [{"word": w, "category": cats[i % 3]} for i, w in enumerate(common[:8])],
         }
         return json.dumps(result, ensure_ascii=False), "fake-llm"
+
+    def figure(self, png: bytes) -> tuple[str, str]:
+        time.sleep(self.delay_s)
+        return "**제목:** 가짜 그래프\n*   항목 A: 10\n*   항목 B: 20", "fake-figure"
 
     def embed(self, texts):
         """문자 2-gram 해시 벡터 — 겹치는 글자가 많을수록 유사. 차원은 DB 컬럼(VECTOR(1024))과 같게."""
@@ -219,7 +237,7 @@ class FakeAI(AIService):
         return {"mode": self.mode, "ocr": [{"name": "fake-ocr", **ok}],
                 "llm": {"local": {"name": "fake-llm", **ok},
                         "openai": {"name": "fake-llm (ChatGPT 대용)", **ok}},
-                "embedding": {"name": "fake-embed", **ok}}
+                "embedding": {"name": "fake-embed", **ok}, "figure": {"name": "fake-figure", **ok}}
 
 
 def create(cfg: dict) -> AIService:

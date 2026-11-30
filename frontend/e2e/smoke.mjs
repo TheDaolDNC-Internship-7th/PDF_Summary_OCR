@@ -16,6 +16,7 @@ const CHROME = process.env.CHROME_PATH ?? {
 
 fs.mkdirSync(OUT, { recursive: true })
 const results = []
+let imageOcrSent = false
 const check = (name, ok, extra = '') => { results.push({ name, ok }); console.log(`${ok ? '✓' : '✗'} ${name}${extra ? ` — ${extra}` : ''}`) }
 const shot = (page, name) => page.screenshot({ path: path.join(OUT, `${name}.png`), fullPage: false })
 
@@ -93,6 +94,14 @@ try {
   await page.keyboard.press('Escape')
   check('Esc → 팝업 닫힘', (await page.getByRole('dialog').count()) === 0)
 
+  // '그림 속 글자도 읽기 (느림)' — 기본 끔, 켜면 업로드 요청에 image_ocr=true
+  const imgOcr = page.getByLabel(/그림 속 글자도 읽기/)
+  check('그림 속 글자 읽기: 기본 꺼짐', !(await imgOcr.isChecked()))
+  await imgOcr.check()
+  page.on('request', (req) => {
+    if (req.url().endsWith('/api/documents') && req.method() === 'POST' && !imageOcrSent) imageOcrSent = (req.postData() ?? '').includes('name="image_ocr"\r\n\r\ntrue')
+  })
+
   // ChatGPT 선택 시 MSG-07 (가짜 모드에서는 선택 가능)
   const gpt = page.getByLabel('ChatGPT')
   if (await gpt.isEnabled()) {
@@ -123,6 +132,7 @@ try {
   // 실패 후 '요약하기'를 눌러도 업로드는 다시 하지 않는다 (모델을 바꿔 재시도하는 경우)
   await page.getByRole('button', { name: '요약하기' }).last().click()
   await page.getByText('개요', { exact: true }).waitFor()
+  check('켠 상태로 업로드 → image_ocr=true 전송', imageOcrSent)
   check('다시 시도는 요약(IF-02)만 재호출', uploadCalls === 1 && summaryCalls === 2, `upload=${uploadCalls} summary=${summaryCalls}`)
   check('MSG-08 완료 안내', await page.getByText('요약이 완료되었습니다').isVisible())
   await page.waitForTimeout(300)

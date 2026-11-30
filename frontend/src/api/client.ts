@@ -51,9 +51,11 @@ export const api = {
   config: () => call<ClientConfig>(http.get('/config')),
 
   /** IF-01 업로드 및 텍스트·OCR 추출 */
-  upload: (file: File, opts: { onProgress?: (pct: number) => void; onUploaded?: () => void; timeoutMs?: number; signal?: AbortSignal }) => {
+  upload: (file: File, opts: { onProgress?: (pct: number) => void; onUploaded?: () => void; timeoutMs?: number; signal?: AbortSignal;
+                              imageOcr?: boolean }) => {
     const form = new FormData()
     form.append('file', file)
+    if (opts.imageOcr !== undefined) form.append('image_ocr', String(opts.imageOcr))   // 그림 속 글자도 OCR (느림)
     return call<UploadResponse>(http.post('/documents', form, {
       timeout: opts.timeoutMs,
       signal: opts.signal,

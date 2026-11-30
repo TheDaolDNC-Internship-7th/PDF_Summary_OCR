@@ -1,6 +1,7 @@
 """업로드 검증 + 텍스트 추출 (FR-01, FR-03, FR-04, NFR-06).
 
-PDF: 페이지마다 텍스트 레이어를 먼저 읽고(FR-03), 글자가 거의 없는 스캔 페이지만 OCR(FR-04).
+PDF: 쪽마다 구조를 분석해(pdf_layout) 텍스트 레이어를 먼저 쓰고(FR-03), OCR(FR-04)은 필요한 곳에만 —
+     글자 없는 스캔·인포그래픽 쪽은 쪽 전체, 글자가 있는 쪽은 큰 그림 영역만, 빈 쪽은 건너뜀.
 이미지(PNG/JPEG/TIFF): 전부 OCR. 여러 장짜리 TIFF 는 장마다 한 페이지.
 HWP/HWPX: rhwp 로 PDF 변환 뒤 PDF 경로로 처리 (추출 결과는 변환본 기준).
 """
@@ -20,6 +21,7 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 from ..errors import AppError, ExtractFailed, FileTooLarge, InvalidFileType, TooManyPages
 from .ai import AIService
 from .hwp import to_pdf
+from . import pdf_layout
 
 log = logging.getLogger("pdfbrief.extract")
 
@@ -70,8 +72,12 @@ def validate(data: bytes, filename: str, cfg: dict) -> str:
 # --------------------------------------------------------------- OCR 결과 정리
 _REF = re.compile(r"<\|ref\|>.*?<\|/ref\|>", re.S)
 _DET = re.compile(r"<\|det\|>.*?<\|/det\|>", re.S)
-_BLOCK = re.compile(r"<BLOCK>\s*[A-Za-z_]+\s*\[[^\]]*\]\s*(<FORK>)?")
-_TAGS = re.compile(r"<\|[^|>]*\|>|</?(PAGE|BLOCK|FORK)>")
+# <BLOCK>종류[x0, y0, x1, y1]<FORK>내용 — 종류 뒤에 <LEVEL1> 같은 제목 단계가 붙기도 한다 (고해상도 입력에서 확인)
+_BLOCK = re.compile(r"<BLOCK>\s*[A-Za-z_]+\s*(?:<LEVEL\d+>)?\s*\[[^\]]*\]\s*(<FORK>)?")
+_TAGS = re.compile(r"<\|[^|>]*\|>|</?(PAGE|BLOCK|FORK)>|</?LEVEL\d+>")
+_BLOCKS = re.compile(r"<BLOCK>\s*([A-Za-z_]+)\s*(?:<LEVEL\d+>)?\s*\[([^\]]*)\]\s*<FORK>(.*?)(?=<BLOCK>|<PAGE>|\Z)", re.S)
+_FIG = "\ue000FIG{}\ue000"                       # 그림 읽기 결과가 들어갈 자리 (마지막에 채움)
+_FIG_RE = re.compile(r"\ue000FIG(\d+)\ue000")
 
 
 def clean_ocr_text(raw: str) -> str:
@@ -83,6 +89,28 @@ def clean_ocr_text(raw: str) -> str:
     lines = [ln.rstrip() for ln in t.splitlines()]
     t = "\n".join(lines).strip()
     return re.sub(r"\n{3,}", "\n\n", t)
+
+
+def parse_blocks(raw: str) -> list[tuple[str, tuple[float, float, float, float] | None, str]]:
+    """레이아웃 출력 → [(종류, 0~1000 비율 좌표, 내용)]. 레이아웃 표시가 없는 출력이면 []."""
+    out = []
+    for kind, box, content in _BLOCKS.findall(raw or ""):
+        try:
+            x0, y0, x1, y1 = (float(v) for v in box.split(","))
+            b = (x0, y0, x1, y1)
+        except ValueError:
+            b = None
+        out.append((kind, b, content))
+    return out
+
+
+def clean_figure_text(t: str) -> str:
+    """비전 모델이 붙이는 마크다운 강조·글머리표를 걷어낸다."""
+    t = re.sub(r"\*\*(.+?)\*\*", r"\1", t or "")
+    t = re.sub(r"^\s*[*•]\s+", "- ", t, flags=re.M)
+    t = re.sub(r"\\([*_#|\[\]()-])", r"\1", t)                     # 마크다운 이스케이프 \* → *
+    t = re.sub(r"^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$\n?", "", t, flags=re.M)   # 표 구분줄 |---|---|
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(ln.rstrip() for ln in t.splitlines())).strip()
 
 
 def _png(img: Image.Image, max_side: int) -> bytes:
@@ -107,20 +135,44 @@ def preview_path(stored_path: str | Path, file_type: str) -> Path:
     return p.with_suffix(".pdf") if file_type == "hwp" else p
 
 
-def extract(data: bytes, kind: str, ai: AIService, cfg: dict) -> Extracted:
-    """페이지별 텍스트 추출. HWP 는 PDF 로 바꿔 같은 경로로 처리하고 변환본을 돌려준다."""
+def extract(data: bytes, kind: str, ai: AIService, cfg: dict, image_ocr: bool | None = None) -> Extracted:
+    """페이지별 텍스트 추출. HWP 는 PDF 로 바꿔 같은 경로로 처리하고 변환본을 돌려준다.
+    image_ocr: 글자가 있는 쪽의 그림도 영역 OCR 할지 (None 이면 config extract.image_ocr.enabled)"""
     ex = cfg.get("extract", {})
     min_chars = int(ex.get("min_text_chars", 20))
     dpi, max_side, max_pages = int(ex.get("render_dpi", 150)), int(ex.get("max_side", 1600)), int(ex.get("max_pages", 300))
+    fx = ex.get("figure_fill", {}) or {}
+    fig_on, fig_min, fig_max = bool(fx.get("enabled", True)), float(fx.get("min_area_ratio", 0.03)), int(fx.get("max_per_page", 8))
     t0 = time.perf_counter()
     pages: list[dict] = []
-    ocr_model = None
+    models: list[str] = []                     # 실제로 쓴 OCR·그림 읽기 모델 (순서 유지)
     converted = None
+    fig_jobs: list[bytes] = []                 # 그림 읽기 대기열 — 모든 쪽을 OCR 한 뒤 한꺼번에 (모델 전환 1번)
 
-    def run_ocr(png: bytes) -> str:
-        nonlocal ocr_model
-        text, ocr_model = ai.ocr(png)
-        return clean_ocr_text(text)
+    def used(name: str):
+        if name and name not in models:
+            models.append(name)
+
+    def queue_fig(png: bytes) -> str:
+        fig_jobs.append(png)
+        return _FIG.format(len(fig_jobs) - 1)
+
+    def ocr_page(png: bytes, crop) -> str:
+        """쪽 전체 OCR. 내용이 빈 큰 그림 블록은 잘라서 그림 읽기 대기열로 (crop: 0~1000 좌표 → PNG)."""
+        raw, name = ai.ocr(png)
+        used(name)
+        blocks = parse_blocks(raw)
+        if not blocks or not fig_on:
+            return clean_ocr_text(raw)
+        parts, n = [], 0
+        for kind, box, content in blocks:
+            area = (box[2] - box[0]) * (box[3] - box[1]) / 1e6 if box else 0
+            if kind == "image" and not content.strip() and area >= fig_min and n < fig_max:
+                parts.append(queue_fig(crop(box)))
+                n += 1
+            else:
+                parts.append(clean_ocr_text(content))
+        return "\n".join(p for p in parts if p.strip())
 
     try:
         if kind == "hwp":
@@ -137,15 +189,27 @@ def extract(data: bytes, kind: str, ai: AIService, cfg: dict) -> Extracted:
                     raise ExtractFailed("암호가 걸린 PDF")
                 if doc.page_count > max_pages:                   # 일부만 처리하지 않는다 (HWP 는 변환본 쪽수 기준)
                     raise TooManyPages(doc.page_count, max_pages)
+                st = pdf_layout.settings(cfg, image_ocr)
+                repeats = pdf_layout.image_repeats(doc)
                 for page in doc:
                     i = page.number
-                    text = page.get_text("text").strip()
-                    if len(re.sub(r"\s", "", text)) >= min_chars:
-                        pages.append({"page_no": i + 1, "text": text, "source": "text_layer"})
+                    plan = pdf_layout.plan_page(page, repeats, st)
+                    if plan.mode == "ocr_page":
+                        pix = page.get_pixmap(dpi=dpi)
+                        img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+                        R = page.rect
+
+                        def crop(b, page=page, R=R):
+                            r = pymupdf.Rect(R.x0 + R.width * b[0] / 1000, R.y0 + R.height * b[1] / 1000,
+                                             R.x0 + R.width * b[2] / 1000, R.y0 + R.height * b[3] / 1000)
+                            return pdf_layout.render_region(page, r, max_side)
+                        pages.append({"page_no": i + 1, "text": ocr_page(_png(img, max_side), crop), "source": "ocr"})
                         continue
-                    pix = page.get_pixmap(dpi=dpi)
-                    img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
-                    pages.append({"page_no": i + 1, "text": run_ocr(_png(img, max_side)), "source": "ocr"})
+                    text = plan.text
+                    for r in plan.regions:                             # '그림 속 글자도 읽기': 그래프 영역 → 그림 읽기
+                        text += "\n\n" + queue_fig(pdf_layout.render_region(page, r, max_side))
+                    pages.append({"page_no": i + 1, "text": text.strip(), "source": "text_layer",
+                                  "ocr_regions": 0, "blank": plan.mode == "blank"})
         else:
             try:
                 im = Image.open(io.BytesIO(data))
@@ -156,7 +220,38 @@ def extract(data: bytes, kind: str, ai: AIService, cfg: dict) -> Extracted:
                 raise TooManyPages(n, max_pages)
             for i in range(n):
                 im.seek(i)
-                pages.append({"page_no": i + 1, "text": run_ocr(_png(im.copy(), max_side)), "source": "ocr"})
+                frame = ImageOps.exif_transpose(im.copy()).convert("RGB")
+
+                def crop(b, frame=frame):
+                    w, h = frame.size
+                    return _png(frame.crop((int(w * b[0] / 1000), int(h * b[1] / 1000),
+                                            int(w * b[2] / 1000), int(h * b[3] / 1000))), max_side)
+                pages.append({"page_no": i + 1, "text": ocr_page(_png(frame, max_side), crop), "source": "ocr"})
+
+        # 그림 읽기: 모아둔 그림을 한꺼번에 (실패해도 추출 전체는 계속 — 그 그림만 비움)
+        results: dict[int, str] = {}
+        for k, png in enumerate(fig_jobs):
+            try:
+                txt, name = ai.figure(png)
+                used(name)
+                results[k] = clean_figure_text(txt)
+            except AppError as e:
+                log.warning("그림 읽기 실패 (%d/%d): %s", k + 1, len(fig_jobs), e.detail or e)
+                results[k] = ""
+        for p in pages:
+            filled = [0]
+
+            def put(m):
+                t = results.get(int(m.group(1)), "")
+                if t:
+                    filled[0] += 1
+                    return f"[그림]\n{t}"
+                return ""
+            p["text"] = re.sub(r"\n{3,}", "\n\n", _FIG_RE.sub(put, p["text"])).strip()
+            if p["source"] == "text_layer":
+                p["ocr_regions"] = filled[0]
+        if fig_jobs:
+            log.info("figure fill jobs=%d filled=%d", len(fig_jobs), sum(1 for v in results.values() if v))
     except AppError:
         raise
     except Exception as e:
@@ -165,4 +260,4 @@ def extract(data: bytes, kind: str, ai: AIService, cfg: dict) -> Extracted:
 
     if not pages or not any(p["text"].strip() for p in pages):
         raise ExtractFailed("추출된 텍스트가 없음")
-    return Extracted(pages, ocr_model, time.perf_counter() - t0, converted)
+    return Extracted(pages, " + ".join(models) or None, time.perf_counter() - t0, converted)

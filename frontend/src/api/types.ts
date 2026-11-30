@@ -62,12 +62,14 @@ export interface ClientConfig {
   allowed_exts: string[]
   ai_timeout_s: number
   page_size: number
-  max_pages?: number                                 // 문서당 최대 쪽수 (넘으면 업로드 거절)
+  max_pages?: number
+  image_ocr_default?: boolean                        // '그림 속 글자도 읽기' 기본값                                 // 문서당 최대 쪽수 (넘으면 업로드 거절)
   hwp?: { available: boolean; detail: string }      // HWP 변환기(rhwp) 준비 여부
   ai: {
     mode: 'local' | 'fake'
     ocr: ModelState[]
     llm: Record<string, ModelState>
     embedding: ModelState | null
+    figure?: ModelState | null          // 그래프·인포그래픽 읽기 (비전 모델)
   }
 }
