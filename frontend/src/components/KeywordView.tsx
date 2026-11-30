@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type { DocumentDetail } from '../api/types'
 import { categoryColors, firstOccurrences } from '../lib/keywords'
 import { Highlighted } from './Highlighted'
+import { ExtractedText } from './ExtractedText'
 
 export function KeywordView({ doc }: { doc: DocumentDetail }) {
   const [selected, setSelected] = useState<number | null>(null)
@@ -90,8 +91,8 @@ export function KeywordView({ doc }: { doc: DocumentDetail }) {
             {doc.pages.map((p, pi) => (
               <section key={p.page_no} id={`orig-page-${p.page_no}`} className={`page-text${flash?.page === p.page_no ? ' flash' : ''}`}>
                 <div className="page-label">p.{p.page_no}{p.source === 'ocr' && <span className="badge">OCR</span>}</div>
-                <div className="pre">
-                  <Highlighted text={p.text} keywords={doc.keywords} colors={colors} selected={selected}
+                <div>
+                  <ExtractedText text={p.text} keywords={doc.keywords} colors={colors} selected={selected}
                     firstId={(kw) => `orig-kw-${kw}`} firsts={origFirsts[pi]} flash={flash?.page === null ? flash.kw : null} />
                 </div>
               </section>

@@ -172,6 +172,16 @@ details summary { cursor: pointer; }
 .page-text { margin-bottom: 14px; }
 .page-label { font-size: 12px; color: var(--muted); border-bottom: 1px dashed var(--line); margin-bottom: 4px; }
 .pre { white-space: pre-wrap; word-break: break-word; }
+.extracted-text { line-height: 1.75; min-width: 0; }
+.extracted-table-scroll { max-width: 100%; overflow-x: auto; margin: 12px 0 18px; border: 1px solid #dce3ec; border-radius: 8px; background: #fff; }
+.extracted-table-scroll:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.extracted-table { width: 100%; min-width: 440px; border-spacing: 0; table-layout: auto; font-size: 13px; line-height: 1.65; }
+.extracted-table th, .extracted-table td { min-width: 100px; max-width: 420px; padding: 11px 14px; text-align: left; vertical-align: top; white-space: pre-wrap; overflow-wrap: anywhere; border-right: 1px solid #e4e9f0; border-bottom: 1px solid #e4e9f0; }
+.extracted-table th { background: #edf2f9; color: #304562; font-weight: 650; }
+.extracted-table tbody tr:nth-child(even) { background: #f8fafc; }
+.extracted-table tbody tr:hover { background: #f0f5fc; }
+.extracted-table tr > :last-child { border-right: 0; }
+.extracted-table tbody tr:last-child td { border-bottom: 0; }
 mark.kw { border-radius: 3px; padding: 0 1px; transition: opacity .15s, box-shadow .2s; }
 mark.kw.dim { background: transparent !important; color: inherit !important; opacity: .55; }
 mark.kw.on { box-shadow: 0 0 0 1px currentColor; }
