@@ -2,7 +2,7 @@
 // 오른쪽 위 +돋보기 → 확대 팝업 (ZoomModal). 칸 폭은 App 의 Splitter 로 조절.
 import { useCallback, useEffect, useState } from 'react'
 import type { PDFDocumentProxy } from 'pdfjs-dist'
-import { isPdf, isPreviewableImage } from '../lib/files'
+import { isHwp, isPdf, isPreviewableImage } from '../lib/files'
 import { loadPdf, renderPage } from '../lib/pdf'
 import { ZoomModal } from './ZoomModal'
 
@@ -36,6 +36,10 @@ export function PdfPreview({ file, onInfo }: { file: File | null; onInfo?: (i: {
   useEffect(() => {
     let alive = true
     if (!file) return
+    if (isHwp(file)) {                                   // 업로드 전에는 그릴 수 없음 → 변환 후 App 이 PDF 로 바꿔 넘김
+      onInfo?.({ pages: 1, needsOcr: false })
+      return
+    }
     if (!isPdf(file)) {
       onInfo?.({ pages: 1, needsOcr: true })            // 이미지는 항상 OCR
       if (isPreviewableImage(file)) {
@@ -68,6 +72,17 @@ export function PdfPreview({ file, onInfo }: { file: File | null; onInfo?: (i: {
 
   if (!file) return <div className="preview empty">PDF 미리보기</div>
   if (error) return <div className="preview empty">{error}</div>
+  if (isHwp(file)) {
+    return (
+      <div className="preview empty hwp-wait">
+        <div>
+          <div className="hwp-icon">HWP</div>
+          <div>한글 문서는 바로 미리볼 수 없습니다.</div>
+          <div className="muted small">요약하기를 누르면 PDF 로 변환한 화면이 여기에 나옵니다.</div>
+        </div>
+      </div>
+    )
+  }
 
   if (!isPdf(file)) {
     return (

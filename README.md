@@ -58,6 +58,18 @@ docker exec pdfbrief-db createdb -U pdfbrief pdfbrief_test           # 테스트
 cd backend && uv run python -m app.migrate_sqlite
 ```
 
+### HWP 변환기 (한글 파일을 받으려면)
+
+한글(.hwp/.hwpx)은 오픈소스 변환기 **rhwp** 로 PDF 로 바꾼 뒤 처리합니다. 이 PC 용 실행 파일을 `backend/bin/` 에 받습니다 (git 미포함).
+
+```bash
+cd backend
+uv run python tools/hwp_cli.py fetch     # 이 OS 용 릴리스를 받고 sha256 확인
+uv run python tools/hwp_cli.py check     # 바이너리·버전 확인
+```
+
+변환기가 없으면 화면에서 한글 파일을 고르는 즉시 안내가 나오고, 다른 형식은 그대로 쓸 수 있습니다.
+
 ### 모델 파일 받기 (약 6GB)
 
 ```bash
@@ -112,7 +124,7 @@ $env:PDFBRIEF_FAKE_AI="1"; uv run uvicorn app.main:app --port 8000   # Windows P
 
 | 화면 | 기능 |
 |---|---|
-| 요약하기 (SCR-01) | 파일 선택 버튼 또는 드래그 앤 드롭 · 로컬 모델 / ChatGPT 선택 · PDF 미리보기(썸네일) — 가운데 막대를 끌어 크기 조절(더블클릭: 기본), 오른쪽 위 돋보기로 확대 팝업 |
+| 요약하기 (SCR-01) | PDF·이미지·한글(HWP/HWPX) — 파일 선택 버튼 또는 드래그 앤 드롭 · 로컬 모델 / ChatGPT 선택 · PDF 미리보기(썸네일) — 가운데 막대를 끌어 크기 조절(더블클릭: 기본), 오른쪽 위 돋보기로 확대 팝업 |
 | 처리 중 (SCR-02) | 업로드 → 텍스트 추출(스캔본은 OCR) → 요약 단계와 경과 시간, 실패 시 실패한 단계부터 다시 시도 |
 | 요약 결과 (SCR-03) | 개요 · 핵심 내용 · 결론, .txt/.pdf 다운로드 |
 | 키워드 (SCR-04) | 분류별 색 칩, 원문·요약문 하이라이트, 칩으로 필터, 요약문 번호 → 원문 위치로 이동 |
@@ -141,6 +153,13 @@ cd backend && uv run pytest          # API 전 구간 (가짜 AI, 모델 불필�
 cd frontend && npm test              # 키워드 하이라이트·파일 검사 단위 테스트
 cd frontend && npm run e2e           # 화면 흐름 스모크 테스트 — 백엔드(가짜 AI)와 npm run dev 를 먼저 띄운 뒤, 설치된 Chrome 사용
 ```
+
+- 한글 파일 흐름까지 보려면 `HWP_SAMPLE=<.hwp 파일> npm run e2e` (백엔드에 rhwp 필요).
+- 스모크 테스트는 백엔드가 **가짜 AI 모드가 아니면 실행을 거부**합니다 (실제 모델·운영 DB 보호).
+- **실제 모델로 확인**: `APP_URL=http://localhost:3000 node e2e/real_flow.mjs <파일>` — 파일 하나를 올려 요약·키워드까지 기다리고
+  단계별 시간과 결과를 출력합니다. 문서가 DB 에 저장되므로 테스트 DB 로 띄운 백엔드에서 쓰는 것을 권장합니다.
+- 앱을 띄워 쓰는 중에 테스트하려면 다른 포트를 쓰세요: 백엔드 `--port 8010`, 프론트는 개발 서버가 프로젝트당 1개라
+  `npm run build && API_URL=http://127.0.0.1:8010 npx vite preview --port 3010`, 테스트는 `APP_URL=http://localhost:3010`.
 
 백엔드 테스트는 운영 DB 와 분리된 **테스트 전용 DB** 를 씁니다. `backend/.env` 에
 `PDFBRIEF_TEST_DATABASE_URL=postgresql://pdfbrief:<비밀번호>@127.0.0.1:5432/pdfbrief_test` 를 추가하세요.

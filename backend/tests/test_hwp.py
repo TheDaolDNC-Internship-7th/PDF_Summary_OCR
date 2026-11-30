@@ -8,11 +8,13 @@ from __future__ import annotations
 
 import io
 import zipfile
+from pathlib import Path
 
+import psycopg
 import pymupdf
 import pytest
 
-from app import config
+from app import config, db
 from app.errors import ExtractFailed, InvalidFileType
 from app.services import extract
 from app.services.ai import FakeAI
@@ -103,13 +105,13 @@ def test_to_pdf_no_binary(tmp_path, monkeypatch):
 
 
 def test_extract_hwpx_uses_converted_text_layer(tmp_path, monkeypatch):
-    pages, ocr_model, _ = extract.extract(_hwpx_bytes(), "hwp", FakeAI(),
+    pages, ocr_model, _, converted = extract.extract(_hwpx_bytes(), "hwp", FakeAI(),
                                           {"hwp": {"bin": _stub_bin(tmp_path, monkeypatch)}})
     assert STUB_TEXT in pages[0]["text"] and pages[0]["source"] == "text_layer" and ocr_model is None
+    assert converted is not None and converted.startswith(b"%PDF-")   # 미리보기용 변환본
 
 
 # ---------------------------------------------------------------- API (DB 필요)
-@pytest.mark.xfail(strict=True, reason="## HWP-SAVE: schema.sql file_type CHECK 에 'hwp' 추가 전 (다음 에이전트 작업)")
 def test_upload_hwpx_saves_hwp_kind(make_client, tmp_path, monkeypatch):
     stub = _stub_bin(tmp_path, monkeypatch)
     with make_client(patch={"hwp": {"bin": stub}}) as c:
@@ -117,3 +119,53 @@ def test_upload_hwpx_saves_hwp_kind(make_client, tmp_path, monkeypatch):
         assert r.status_code == 200, r.text
         detail = c.get(f"/api/documents/{r.json()['document_id']}").json()
         assert detail["file_type"] == "hwp" and STUB_TEXT in detail["text"]
+
+
+def test_upload_hwp_saves_converted_pdf_sidecar_and_serves_it(make_client, tmp_path, monkeypatch):
+    """변환 PDF 를 원본 옆 <uuid>.pdf 로 저장, /file 은 그 PDF 를 '<원본 이름>.pdf' 로 돌려준다."""
+    stub = _stub_bin(tmp_path, monkeypatch)
+    with make_client(patch={"hwp": {"bin": stub}}) as c:
+        doc = upload(c, OLE + bytes(100), "회의록.hwp").json()["document_id"]
+        stored = db.get_document(doc)["stored_path"]
+        assert stored.endswith(".hwp") and Path(stored).with_suffix(".pdf").read_bytes().startswith(b"%PDF-")
+        r = c.get(f"/api/documents/{doc}/file")
+        assert r.status_code == 200 and r.headers["content-type"] == "application/pdf"
+        assert r.content.startswith(b"%PDF-") and "%ED%9A%8C%EC%9D%98%EB%A1%9D.pdf" in r.headers["content-disposition"]
+        Path(stored).with_suffix(".pdf").unlink()                   # 사이드카가 없어져도 다시 만든다
+        assert c.get(f"/api/documents/{doc}/file").content.startswith(b"%PDF-")
+        assert Path(stored).with_suffix(".pdf").exists()
+
+
+def test_hwp_summary_and_download(make_client, tmp_path, monkeypatch):
+    stub = _stub_bin(tmp_path, monkeypatch)
+    with make_client(patch={"hwp": {"bin": stub}}) as c:
+        doc = upload(c, _hwpx_bytes(), "보고서.hwpx").json()["document_id"]
+        assert c.post(f"/api/documents/{doc}/summary", json={}).status_code == 200
+        d = c.get(f"/api/documents/{doc}/download", params={"format": "txt"})
+        assert d.status_code == 200 and "_summary.txt" in d.headers["content-disposition"]
+
+
+def test_config_reports_hwp_converter(make_client, tmp_path, monkeypatch):
+    with make_client(patch={"hwp": {"bin": _stub_bin(tmp_path, monkeypatch)}}) as c:
+        assert c.get("/api/config").json()["hwp"]["available"] is True
+    monkeypatch.setattr(config, "BACKEND_DIR", tmp_path / "none")
+    monkeypatch.delenv("RHWP_BIN", raising=False)
+    monkeypatch.setenv("PATH", str(tmp_path / "none"))
+    with make_client(patch={"hwp": {"bin": ""}}) as c:
+        h = c.get("/api/config").json()["hwp"]
+        assert h["available"] is False and "rhwp" in h["detail"]
+
+
+def test_existing_db_constraint_is_upgraded(make_client):
+    """v0.08 이전에 만든 DB(file_type CHECK 에 hwp 없음)도 백엔드 시작 시 자동으로 바뀐다."""
+    from conftest import TEST_DB
+    with make_client():
+        pass
+    with psycopg.connect(TEST_DB, autocommit=True) as c:
+        c.execute("ALTER TABLE documents DROP CONSTRAINT documents_file_type_check")
+        c.execute("ALTER TABLE documents ADD CONSTRAINT documents_file_type_check CHECK (file_type IN ('pdf', 'image'))")
+    with make_client():                                              # 시작 = schema.sql 재적용
+        pass
+    with psycopg.connect(TEST_DB) as c:
+        d = c.execute("SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'documents_file_type_check'").fetchone()[0]
+    assert "hwp" in d

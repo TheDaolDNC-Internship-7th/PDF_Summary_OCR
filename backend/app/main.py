@@ -21,6 +21,7 @@ from . import config, db
 from .errors import AppError, DBError
 from .routers import documents, search
 from .services import ai as ai_service
+from .services import hwp as hwp_service
 
 log = logging.getLogger("pdfbrief")
 
@@ -104,6 +105,7 @@ def create_app(cfg: dict | None = None, ai: ai_service.AIService | None = None) 
             "allowed_exts": c.get("upload", {}).get("allowed_exts", []),
             "ai_timeout_s": c.get("ai", {}).get("timeout_s", 600),
             "page_size": c.get("search", {}).get("page_size", 10),
+            "hwp": dict(zip(("available", "detail"), hwp_service.available(c))),   # HWP 변환기(rhwp) 준비 여부
             "ai": st,
         }
 

@@ -26,6 +26,15 @@ const consoleErrors = []
 page.on('console', (m) => m.type() === 'error' && !m.text().includes('502') && consoleErrors.push(m.text()))
 page.on('pageerror', (e) => consoleErrors.push(String(e)))
 
+// 안전장치: 가짜 AI 모드 백엔드에만 실행한다. 다른 서버(실제 모델·운영 DB)가 그 포트에 떠 있으면 그대로 중단.
+const cfgRes = await fetch(`${BASE}/api/config`).then((r) => r.json()).catch(() => null)
+if (cfgRes?.ai?.mode !== 'fake') {
+  console.error(`✗ 중단: ${BASE} 의 백엔드가 가짜 AI 모드가 아닙니다 (mode=${cfgRes?.ai?.mode ?? '응답 없음'}).`
+    + ' 실제 모델과 운영 DB 를 쓰지 않도록, PDFBRIEF_FAKE_AI=1 과 테스트 DB 로 띄운 백엔드에서만 실행하세요.')
+  await browser.close()
+  process.exit(2)
+}
+
 try {
   await page.goto(BASE)
   await page.getByText('PDF 요약 도구').first().waitFor()
@@ -34,8 +43,8 @@ try {
 
   // MSG-01: 허용되지 않은 형식
   const input = page.locator('input[type=file]')
-  await input.setInputFiles({ name: 'memo.hwp', mimeType: 'application/octet-stream', buffer: Buffer.from('x') })
-  check('MSG-01 형식 오류', await page.getByText('PDF 또는 이미지 파일만').isVisible())
+  await input.setInputFiles({ name: 'memo.docx', mimeType: 'application/octet-stream', buffer: Buffer.from('x') })
+  check('MSG-01 형식 오류', await page.getByText('PDF·이미지·HWP 파일만').isVisible())
 
   // 정상 PDF 선택 → 미리보기
   await input.setInputFiles(path.join(SAMPLES, 'ko_report.pdf'))
@@ -180,6 +189,22 @@ try {
   await page.getByText('개요', { exact: true }).waitFor()
   await page.getByRole('button', { name: '새 문서 요약' }).click()
   check('새 문서 요약 → 초기 상태', await page.getByText('선택된 파일 없음').isVisible())
+  // 한글 문서 (HWP_SAMPLE 이 있을 때만 — 백엔드에 rhwp 또는 가짜 변환기 필요)
+  if (process.env.HWP_SAMPLE) {
+    await page.getByRole('button', { name: 'PDF 요약 도구' }).click()
+    await page.locator('input[type=file]').setInputFiles(process.env.HWP_SAMPLE)
+    check('HWP 선택 → 변환 안내 미리보기', await page.getByText('한글 문서는 바로 미리볼 수 없습니다').isVisible())
+    await page.getByRole('button', { name: '요약하기' }).last().click()
+    await page.getByText('개요', { exact: true }).waitFor()
+    check('HWP 요약 → 문서 정보 "HWP 변환"', (await page.locator('.doc-info').innerText()).includes('HWP 변환'))
+    await page.locator('.thumb').first().waitFor({ timeout: 15000 })
+    check('HWP 업로드 후 변환 PDF 로 미리보기', (await page.locator('.thumb').count()) > 0)
+    await shot(page, '11-hwp-result')
+    await page.locator('.tabs').getByRole('button', { name: '문서 목록' }).click()
+    await page.locator('.doc-table tbody tr').first().click()
+    await page.locator('.thumb').first().waitFor({ timeout: 15000 })
+    check('목록에서 연 HWP 문서도 변환 PDF 미리보기', (await page.locator('.thumb').count()) > 0)
+  }
 } catch (e) {
   check('예외 없이 완료', false, String(e).split('\n')[0])
   await shot(page, 'zz-failure')

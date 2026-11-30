@@ -11,12 +11,7 @@ CREATE TABLE IF NOT EXISTS documents (
     file_name   VARCHAR(255) NOT NULL,
     stored_path TEXT         NOT NULL UNIQUE,                 -- data/uploads/{uuid}.{확장자}
     file_size   INTEGER      NOT NULL CHECK (file_size > 0),
-    -- ## HWP-SAVE (다음 에이전트용 — 저장 연결): HWP 업로드를 받으려면 CHECK 에 'hwp' 추가.
-    -- ## - 지금은 ('pdf','image') 만 허용이라 file_type='hwp' INSERT 가 CheckViolation 으로 실패한다.
-    -- ## - 할 일: CHECK 를 ('pdf','image','hwp') 로 + 기존 DB 에는 ALTER TABLE 로 제약 교체
-    -- ##   (CREATE TABLE IF NOT EXISTS 라 기존 테이블에 자동 반영 안 됨). 끝나면
-    -- ##   tests/test_hwp.py::test_upload_hwpx_saves_hwp_kind 의 xfail 표시를 지울 것 (XPASS 로 알려준다).
-    file_type   VARCHAR(10)  NOT NULL CHECK (file_type IN ('pdf', 'image')),
+    file_type   VARCHAR(10)  NOT NULL CHECK (file_type IN ('pdf', 'image', 'hwp')),   -- hwp = .hwp/.hwpx (PDF 로 변환해 처리)
     page_count  INTEGER      NOT NULL CHECK (page_count > 0),
     ocr_used    BOOLEAN      NOT NULL DEFAULT FALSE,
     ocr_model   VARCHAR(100),
@@ -24,6 +19,18 @@ CREATE TABLE IF NOT EXISTS documents (
     created_at  TIMESTAMPTZ  NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS ix_documents_created_at ON documents (created_at DESC);
+
+-- 변경 이력 반영 (이미 만든 DB 용 — CREATE TABLE IF NOT EXISTS 는 기존 테이블을 바꾸지 않는다)
+-- v0.09: file_type 에 'hwp' 허용. 제약에 'hwp' 가 없을 때만 교체하므로 다시 실행해도 아무 일 없음.
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint
+                   WHERE conrelid = 'documents'::regclass AND conname = 'documents_file_type_check'
+                     AND pg_get_constraintdef(oid) LIKE '%hwp%') THEN
+        ALTER TABLE documents DROP CONSTRAINT IF EXISTS documents_file_type_check;
+        ALTER TABLE documents ADD CONSTRAINT documents_file_type_check CHECK (file_type IN ('pdf', 'image', 'hwp'));
+    END IF;
+END $$;
 CREATE INDEX IF NOT EXISTS ix_documents_file_name_trgm ON documents USING gin (file_name gin_trgm_ops);
 
 -- 3.2 pages: 페이지 원문 (FR-03·04)

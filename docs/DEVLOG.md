@@ -1,5 +1,24 @@
 # DEVLOG.md
 
+## v0.09 (예정) — 2026-11-30 · HWP/HWPX 업로드 저장·화면 연결
+- DB: `documents.file_type` 에 'hwp' 허용 + 기존 DB 는 시작 시 제약 자동 교체 (schema.sql DO 블록, 이미 바뀌었으면 무동작)
+- 추출 결과에 변환 PDF 포함(`Extracted.converted_pdf`, 변환 1회) → 원본 `<uuid>.hwp` 옆에 `<uuid>.pdf` 사이드카 저장
+- `/api/documents/{id}/file`: HWP 는 변환 PDF 를 `<원본이름>.pdf` 로 반환, 사이드카가 없으면 다시 변환해 저장
+- `/api/config` 에 HWP 변환기(rhwp) 준비 여부
+- 화면: 허용 형식·MSG-01 에 HWP, 변환기 없으면 선택 즉시 안내, 업로드 전 'HWP 미리보기 안내' → 변환 후 PDF 미리보기,
+  처리 단계 '한글(HWP) 문서 변환 중…', 문서 정보 'HWP 변환', 목록에서 연 HWP 도 변환본 미리보기
+- `## HWP-SAVE`·`## HWP-MSG` 인계 표시 해소, xfail 테스트 해제 → backend pytest 71, frontend vitest 11
+- 화면 스모크: 가짜 AI 모드가 아닌 백엔드에는 실행 거부하는 안전장치, HWP 흐름 4항목(HWP_SAMPLE 지정 시)
+- 실제 모델 확인 스크립트 `frontend/e2e/real_flow.mjs` (단계별 시간·요약·키워드 출력)
+- **실제 HWP 끝까지 확인** (rhwp v0.9.1, 실제 공문 정오표 .hwp, 실제 Gemma 4·bge-m3): 변환 0.5s → 요약 13s, 총 14.1s, 색인 성공.
+  화면 스모크(가짜 AI + 실제 rhwp·HWP) 36/36
+- 상세: `report/2026-11-30-hwp-save-ui.md`
+
+## v0.08 — 2026-11-30 · HWP/HWPX 검증·변환 배관 (오지훈, 커밋 7393802)
+- 업로드 검증: .hwp(OLE 서명) / .hwpx(ZIP + Contents/content.hpf), kind 'hwp'
+- `app/services/hwp.py`: rhwp 네이티브 바이너리로 PDF 변환 (탐색: 설정 hwp.bin → RHWP_BIN → backend/bin/rhwp → PATH), 실패·시간 초과 MSG-03
+- `tools/hwp_cli.py`(fetch·check·convert)·`hwp_os.py`, config `hwp` 섹션, 테스트 26건. 저장 연결은 `## HWP-SAVE` 로 인계
+
 ## v0.07 (예정) — 2026-11-30 · 미리보기 크기 조절 + 확대 팝업
 - 미리보기와 결과 사이에 좌우 크기 조절 막대(Splitter): 드래그·키보드 ←/→·더블클릭 기본 폭, 폭은 브라우저에 저장, 결과 영역 최소 420px 보장
 - 미리보기 큰 화면을 칸 폭에 맞춰 키우고 세로는 칸 안에서 스크롤 (이전엔 높이에 맞춰 줄여서 칸을 넓혀도 커지지 않음), 렌더 해상도 900→1400px

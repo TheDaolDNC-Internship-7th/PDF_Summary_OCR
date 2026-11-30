@@ -83,6 +83,8 @@ button { font: inherit; }
 /* 칸 폭에 맞춰 페이지를 키우고, 넘치는 세로 길이는 칸 안에서 스크롤 */
 .preview-scroll { flex: 1; overflow-y: auto; min-height: 0; border: 1px solid var(--line); background: #fafbfc; }
 .preview-big { width: 100%; height: auto; display: block; }
+.hwp-wait { text-align: center; line-height: 1.7; padding: 20px; }
+.hwp-icon { display: inline-block; font-weight: 700; font-size: 13px; color: #1f6fbf; border: 2px solid #1f6fbf; border-radius: 6px; padding: 6px 10px; margin-bottom: 10px; }
 .pager { display: flex; align-items: center; justify-content: center; gap: 10px; padding-top: 6px; }
 
 /* 미리보기 오른쪽 위 +돋보기 */

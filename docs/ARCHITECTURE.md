@@ -7,7 +7,7 @@
 | 프론트엔드 | React 19 + TypeScript + Vite, Axios, pdf.js(미리보기) — `frontend/`, 포트 3000 | 구현 (가짜 AI 로 화면 검증) |
 | 백엔드 | Python ≥3.10, FastAPI + uvicorn, uv — `backend/`, 포트 8000 | 구현 (가짜 AI 로 API 검증) |
 | DB | **PostgreSQL 16 + pgvector 0.5+ · pg_trgm**, 드라이버 psycopg 3 (연결 풀). Docker `pgvector/pgvector:pg16`, 컨테이너 `pdfbrief-db`, 127.0.0.1:5432, 접속 정보 `.env` DATABASE_URL | D12 (D8 대체) |
-| 텍스트 추출 | PyMuPDF 텍스트 레이어 우선 → 글자 없는 페이지만 OCR | D3 |
+| 텍스트 추출 | PyMuPDF 텍스트 레이어 우선 → 글자 없는 페이지만 OCR. HWP/HWPX 는 rhwp 로 PDF 변환 후 같은 경로 | D3, D13 |
 | 모델 서빙 | **llama.cpp `llama-server`** (백엔드가 자동 기동/종료), GGUF. ChatGPT 는 OpenAI API(선택) | D6, D7 |
 | OCR 모델 | 1순위 Unlimited-OCR-2 Q6_K (패치 llama.cpp b11913) → 없으면 Gemma 4 E2B 비전 | 후보 (최종 선정 전) |
 | 임베딩 모델 | bge-m3 Q8_0 (1024차원) — **유사 문서 검색(FR-14)** 용 | 후보 |
@@ -138,6 +138,13 @@ documents 1─1..N pages · 1─0..1 summaries(다시 요약하면 덮어씀) ·
 - 테스트: 운영 DB 와 분리된 `pdfbrief_test` (MIG-09). 이름이 `_test` 로 끝나지 않으면 테스트가 거부. 테스트마다 TRUNCATE.
 - 기존 SQLite 데이터는 `python -m app.migrate_sqlite` 로 이전 (문서 ID 유지, 재실행 안전, 1024차원이 아닌 청크는 건너뛰고 reindex 안내).
 - 산출물과 다른 점: 운영자 매뉴얼은 `docker cp schema.sql` 로 테이블을 만들지만, 백엔드가 자동 적용하므로 이 단계는 선택.
+
+### D13. 한글(.hwp/.hwpx)은 PDF 로 변환해 기존 경로로 처리 (2026-11-30)
+- 변환기: rhwp 네이티브 바이너리 (v0.08 오지훈). 업로드 검증 → `to_pdf` → PDF 추출 경로. 변환 실패·시간 초과는 MSG-03.
+- 저장: 원본 `data/uploads/<uuid>.hwp(x)` + 변환본 사이드카 `<uuid>.pdf` (같은 이름). DB `file_type='hwp'`, page_count 등은 변환본 기준.
+- `/file` 은 HWP 면 변환 PDF 를 돌려준다(브라우저가 HWP 를 못 그림). 사이드카가 없으면 다시 변환해 저장.
+- 화면: 업로드 전에는 HWP 를 그릴 수 없어 안내 문구 → IF-01 응답 후 `/file` 로 변환 PDF 를 받아 미리보기 교체.
+- `/api/config.hwp` 로 변환기 준비 여부를 알려 변환기 없는 PC 에서는 선택 즉시 안내.
 
 ## 측정 결과 — llama.cpp (M1 Pro 16GB, llama.cpp build 12774, 합성 샘플)
 

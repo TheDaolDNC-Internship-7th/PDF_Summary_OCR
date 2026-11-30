@@ -12,6 +12,7 @@ import re
 import time
 import zipfile
 from pathlib import Path
+from typing import NamedTuple
 
 import pymupdf
 from PIL import Image, ImageOps, UnidentifiedImageError
@@ -93,14 +94,28 @@ def _png(img: Image.Image, max_side: int) -> bytes:
     return buf.getvalue()
 
 
-def extract(data: bytes, kind: str, ai: AIService, cfg: dict) -> tuple[list[dict], str | None, float]:
-    """(pages[{page_no, text, source}], 사용한 OCR 모델, 소요 초)."""
+class Extracted(NamedTuple):
+    pages: list[dict]               # [{page_no, text, source}]
+    ocr_model: str | None           # 실제 쓴 OCR 모델 (OCR 쪽이 없으면 None)
+    took: float                     # 소요 초 (HWP 는 변환 시간 포함)
+    converted_pdf: bytes | None     # HWP/HWPX 를 변환한 PDF — 미리보기용으로 원본 옆에 저장 (그 외 None)
+
+
+def preview_path(stored_path: str | Path, file_type: str) -> Path:
+    """화면 미리보기에 쓸 파일. HWP 는 원본 옆의 변환 PDF 사이드카 (<uuid>.hwp → <uuid>.pdf)."""
+    p = Path(stored_path)
+    return p.with_suffix(".pdf") if file_type == "hwp" else p
+
+
+def extract(data: bytes, kind: str, ai: AIService, cfg: dict) -> Extracted:
+    """페이지별 텍스트 추출. HWP 는 PDF 로 바꿔 같은 경로로 처리하고 변환본을 돌려준다."""
     ex = cfg.get("extract", {})
     min_chars = int(ex.get("min_text_chars", 20))
     dpi, max_side, max_pages = int(ex.get("render_dpi", 150)), int(ex.get("max_side", 1600)), int(ex.get("max_pages", 50))
     t0 = time.perf_counter()
     pages: list[dict] = []
     ocr_model = None
+    converted = None
 
     def run_ocr(png: bytes) -> str:
         nonlocal ocr_model
@@ -111,7 +126,7 @@ def extract(data: bytes, kind: str, ai: AIService, cfg: dict) -> tuple[list[dict
         if kind == "hwp":
             # HWP/HWPX → PDF 바이트로 바꾼 뒤 아래 PDF 경로로 처리. 원본 kind 는 호출자가 보관.
             data, _manifest = to_pdf(data, ".hwpx" if data[:2] == b"PK" else ".hwp", cfg)
-            kind = "pdf"
+            converted, kind = data, "pdf"
         if kind == "pdf":
             try:
                 doc = pymupdf.open(stream=data, filetype="pdf")
@@ -147,4 +162,4 @@ def extract(data: bytes, kind: str, ai: AIService, cfg: dict) -> tuple[list[dict
 
     if not pages or not any(p["text"].strip() for p in pages):
         raise ExtractFailed("추출된 텍스트가 없음")
-    return pages, ocr_model, time.perf_counter() - t0
+    return Extracted(pages, ocr_model, time.perf_counter() - t0, converted)

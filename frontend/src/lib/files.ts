@@ -1,7 +1,7 @@
 // 파일 선택 즉시 검사 (SCR-01 화면 기능 1). 최종 검사(파일 서명)는 백엔드가 한 번 더 한다.
 import { MSG, sizeLimitMessage } from '../messages'
 
-export const DEFAULT_EXTS = ['.pdf', '.png', '.jpg', '.jpeg', '.tif', '.tiff']
+export const DEFAULT_EXTS = ['.pdf', '.png', '.jpg', '.jpeg', '.tif', '.tiff', '.hwp', '.hwpx']
 
 export function extOf(name: string): string {
   const i = name.lastIndexOf('.')
@@ -18,6 +18,16 @@ export function checkFile(file: File, allowed: string[], maxMb: number): string 
 
 export function isPdf(file: File): boolean {
   return extOf(file.name) === '.pdf'
+}
+
+/** 한글 문서(.hwp/.hwpx) — 브라우저가 직접 못 그려, 업로드 후 백엔드가 변환한 PDF 로 미리보기 */
+export function isHwp(file: File | { name: string }): boolean {
+  return ['.hwp', '.hwpx'].includes(extOf(file.name))
+}
+
+/** '보고서.hwp' → '보고서.pdf' (변환 미리보기 파일 이름) */
+export function pdfName(name: string): string {
+  return name.replace(/\.[^.]+$/, '') + '.pdf'
 }
 
 /** 브라우저(Chrome)가 직접 보여줄 수 있는 이미지인지 — TIFF 는 미리보기 불가 */

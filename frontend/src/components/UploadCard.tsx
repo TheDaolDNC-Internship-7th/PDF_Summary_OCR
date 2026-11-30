@@ -81,7 +81,7 @@ export function UploadCard(p: Props) {
       <div className="upload-meta">
         {p.file && !p.fileError && <span>선택: {p.file.name} ({formatSize(p.file.size)})</span>}
         {p.fileError && <span className="err">{p.fileError}</span>}
-        {!p.file && !p.fileError && <span className="muted">PDF · 이미지(PNG, JPG, TIFF) · 최대 20MB</span>}
+        {!p.file && !p.fileError && <span className="muted">PDF · 이미지(PNG, JPG, TIFF) · 한글(HWP, HWPX) · 최대 20MB</span>}
       </div>
       {p.llm === 'openai' && <div className="notice">{MSG['MSG-07']}</div>}
     </section>

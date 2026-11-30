@@ -7,12 +7,12 @@ import { DocumentList } from './components/DocumentList'
 import { Header, type Tab } from './components/Header'
 import { KeywordView } from './components/KeywordView'
 import { PdfPreview } from './components/PdfPreview'
-import { ErrorState, Processing, type Stage } from './components/Processing'
+import { ErrorState, Processing, type ExtractKind, type Stage } from './components/Processing'
 import { Splitter } from './components/Splitter'
 import { SummaryView } from './components/SummaryView'
 import { UploadCard } from './components/UploadCard'
-import { DEFAULT_EXTS, checkFile } from './lib/files'
-import { MSG } from './messages'
+import { DEFAULT_EXTS, checkFile, isHwp, pdfName } from './lib/files'
+import { HWP_UNAVAILABLE, MSG } from './messages'
 
 // 미리보기 칸 폭 (Splitter) — 브라우저에 저장해 새로고침해도 유지
 const PREVIEW_DEFAULT = 380
@@ -38,6 +38,7 @@ export default function App() {
   const [file, setFile] = useState<File | null>(null)
   const [fileError, setFileError] = useState<string | null>(null)
   const [preview, setPreview] = useState({ pages: 1, needsOcr: false })
+  const [converted, setConverted] = useState<File | null>(null)   // HWP 를 변환한 PDF (업로드 후 미리보기용)
   const [llm, setLlm] = useState<LlmChoice>('local')
   const [job, setJob] = useState<Job>({ stage: 'idle' })
   const [result, setResult] = useState<DocumentDetail | null>(null)
@@ -72,9 +73,11 @@ export default function App() {
   const timeoutS = cfg?.ai_timeout_s ?? 600
 
   const chooseFile = (f: File) => {
-    const err = checkFile(f, allowed, maxMb)                 // 고르는 즉시 형식·크기 검사 (MSG-01/02)
+    // 고르는 즉시 형식·크기 검사 (MSG-01/02). HWP 는 서버에 변환기가 없으면 미리 막는다
+    const err = checkFile(f, allowed, maxMb) ?? (isHwp(f) && cfg?.hwp?.available === false ? HWP_UNAVAILABLE : null)
     setFileError(err)
     setFile(err ? null : f)
+    setConverted(null)
     setResult(null)
     setJob({ stage: 'idle' })
     setResultTab('summary')
@@ -94,6 +97,9 @@ export default function App() {
           onUploaded: () => setJob((j) => (j.stage === 'uploading' ? { ...j, stage: 'extracting' } : j)),
         })
         docId = up.document_id
+        if (isHwp(file)) {                                   // 변환 PDF 로 미리보기 교체 (실패해도 요약은 계속)
+          api.original(up.document_id, pdfName(file.name)).then(setConverted).catch(() => undefined)
+        }
       }
       const id = docId
       setJob({ stage: 'summarizing', docId: id, uploadPct: 100, startedAt })
@@ -116,7 +122,7 @@ export default function App() {
   }
 
   const reset = () => {
-    setFile(null); setFileError(null); setResult(null); setJob({ stage: 'idle' }); setResultTab('summary')
+    setFile(null); setConverted(null); setFileError(null); setResult(null); setJob({ stage: 'idle' }); setResultTab('summary')
   }
 
   /** 문서 목록에서 열기: 저장된 결과를 불러온다 (다시 요약하지 않음) */
@@ -128,11 +134,16 @@ export default function App() {
       setResult(detail.summary ? detail : null)
       setJob(detail.summary ? { stage: 'done', docId: id } : { stage: 'idle', docId: id })
       setResultTab('summary')
-      api.original(id, name).then(setFile).catch(() => setFile(null))  // 원본 미리보기 (실패해도 결과는 보임)
+      // 원본 미리보기 (HWP 는 백엔드가 변환 PDF 를 준다). 실패해도 결과는 보임
+      setConverted(null)
+      api.original(id, isHwp({ name }) ? pdfName(name) : name).then(setFile).catch(() => setFile(null))
     } catch (e) {
       setJob({ stage: 'error', error: toApiError(e) })
     }
   }
+
+  const previewFile = converted ?? file
+  const extractKind: ExtractKind = file && isHwp(file) ? 'hwp' : preview.needsOcr ? 'ocr' : 'text'
 
   const canSubmit = !busy && (!!file || job.docId !== undefined) && !fileError && job.stage !== 'done'
   const blockedReason = busy ? '처리 중입니다' : job.stage === 'done' ? "이미 요약했습니다. '새 문서 요약'으로 새로 시작하세요"
@@ -160,7 +171,8 @@ export default function App() {
           />
           <div className="workspace" ref={workspace} style={{ gridTemplateColumns: `${shownPreviewW}px 16px minmax(0, 1fr)` }}>
             <aside className="card preview-card">
-              <PdfPreview key={file ? `${file.name}:${file.size}:${file.lastModified}` : "none"} file={file} onInfo={setPreview} />
+              <PdfPreview key={previewFile ? `${previewFile.name}:${previewFile.size}:${previewFile.lastModified}` : 'none'}
+                file={previewFile} onInfo={converted ? undefined : setPreview} />
             </aside>
             <Splitter width={shownPreviewW} min={PREVIEW_MIN} max={maxPreviewW} defaultWidth={PREVIEW_DEFAULT} onChange={changePreviewW} />
             <main className="card result-card">
@@ -171,7 +183,7 @@ export default function App() {
                 </div>
               )}
               {(job.stage === 'uploading' || job.stage === 'extracting' || job.stage === 'summarizing') && (
-                <Processing stage={job.stage} uploadPct={job.uploadPct} needsOcr={preview.needsOcr} startedAt={job.startedAt} />
+                <Processing stage={job.stage} uploadPct={job.uploadPct} extractKind={extractKind} startedAt={job.startedAt} />
               )}
               {job.stage === 'error' && <ErrorState error={job.error} onRetry={() => run(job.docId !== undefined)} />}
               {job.stage === 'done' && result && (

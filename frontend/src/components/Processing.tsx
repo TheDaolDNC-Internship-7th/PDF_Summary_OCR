@@ -10,8 +10,14 @@ const STEPS: { key: Stage; done: string }[] = [
   { key: 'summarizing', done: '요약 완료' },
 ]
 
-export function Processing({ stage, uploadPct, needsOcr, startedAt }: {
-  stage: Stage; uploadPct: number; needsOcr: boolean; startedAt: number
+/** 추출 단계에서 하는 일: 텍스트 레이어 읽기 / OCR / 한글 문서 변환 */
+export type ExtractKind = 'text' | 'ocr' | 'hwp'
+const EXTRACT_LABEL: Record<ExtractKind, string> = {
+  text: '텍스트 추출 중…', ocr: 'OCR 인식 중…', hwp: '한글(HWP) 문서 변환 중…',
+}
+
+export function Processing({ stage, uploadPct, extractKind, startedAt }: {
+  stage: Stage; uploadPct: number; extractKind: ExtractKind; startedAt: number
 }) {
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
@@ -19,7 +25,7 @@ export function Processing({ stage, uploadPct, needsOcr, startedAt }: {
     return () => clearInterval(t)
   }, [])
   const label = stage === 'uploading' ? `업로드 중… ${uploadPct}%`
-    : stage === 'extracting' ? (needsOcr ? 'OCR 인식 중…' : '텍스트 추출 중…')
+    : stage === 'extracting' ? EXTRACT_LABEL[extractKind]
     : '요약 중…'
   const idx = STEPS.findIndex((s) => s.key === stage)
   const trail = STEPS.map((s, i) => (i < idx ? s.done : i === idx ? `${s.done.replace(' 완료', '')} 진행` : null))
@@ -31,8 +37,11 @@ export function Processing({ stage, uploadPct, needsOcr, startedAt }: {
       <div className="state-title">{label}</div>
       <div className="muted">{trail}</div>
       <div className="elapsed">경과 {sec >= 60 ? `${Math.floor(sec / 60)}분 ${sec % 60}초` : `${sec}초`}</div>
-      {needsOcr && stage === 'extracting' && (
+      {extractKind === 'ocr' && stage === 'extracting' && (
         <div className="muted small">스캔 문서는 글자 인식(OCR)에 페이지당 수십 초가 걸릴 수 있습니다.</div>
+      )}
+      {extractKind === 'hwp' && stage === 'extracting' && (
+        <div className="muted small">한글 문서를 PDF 로 바꾼 뒤 글자를 읽습니다. 쪽수가 많으면 시간이 걸립니다.</div>
       )}
       <div className="muted small">처리 중에는 파일·모델 선택과 요약하기를 쓸 수 없습니다.</div>
     </div>
