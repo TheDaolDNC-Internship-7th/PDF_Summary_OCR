@@ -33,6 +33,7 @@ extract:
     enabled: true
     min_area_ratio: 0.03     # 쪽의 3% 미만 그림 블록(로고·삽화)은 제외
     max_per_page: 8
+    uncovered_ink_ratio: 0.25  # OCR 블록 밖에 남은 잉크(흰 배경 아닌 부분)가 이 비율 이상이면 쪽 전체를 그림 읽기로 한 번 더 (모델이 그래프를 건너뛴 경우)
   max_pages: 300             # 문서당 최대 쪽수. 넘으면 일부만 처리하지 않고 업로드를 거절한다 (DF-02: 예전엔 50쪽 초과분을 알림 없이 버림)
 
 hwp:
@@ -80,6 +81,8 @@ ai:
     prompt: |
       이 이미지(그래프·도표·인포그래픽)에 보이는 모든 글자와 숫자를 빠짐없이 옮겨 적어라.
       제목, 범례, 축 이름, 항목 이름과 그 값을 짝지어 적고, 설명은 덧붙이지 마라.
+      막대·선 그래프는 항목마다 '항목: 범례 값, 범례 값' 한 줄로 적는다.
+      이미지에 글자나 숫자가 없으면(사진·그림만 있으면) 다른 말 없이 '없음' 한 단어만 출력하라.
     options: {temperature: 0, max_tokens: 2048}
 
   # 요약·키워드 LLM (FR-07: local / openai 중 선택)
@@ -88,13 +91,13 @@ ai:
       name: gemma-4-e2b:UD-Q4_K_XL
       gguf: hf://unsloth/gemma-4-E2B-it-GGUF/gemma-4-E2B-it-UD-Q4_K_XL.gguf
       think: false
-      options: {temperature: 0.2, max_tokens: 2048}
+      options: {temperature: 0.2, max_tokens: 3072}   # 자세한 분석형 요약 (입력 조각 6000자 + 출력이 ctx 8192 안에)
     openai:                  # ChatGPT. OPENAI_API_KEY(.env)가 있어야 화면에서 선택 가능
       name: gpt-4o-mini
       backend: openai
       model: gpt-4o-mini
       base_url: https://api.openai.com/v1
-      options: {temperature: 0.2, max_tokens: 2048}
+      options: {temperature: 0.2, max_tokens: 3072}
 
   # 유사 문서 검색용 임베딩 (FR-14)
   embedding:
@@ -104,7 +107,7 @@ ai:
 summary:
   chunk_chars: 6000          # 이보다 긴 문서는 나눠 요약한 뒤 합친다 (FR-06)
   max_chars: 60000           # 요약에 쓰는 최대 글자 수
-  key_points: "3~5"          # 핵심 내용 항목 수
+  key_points: "4~6"          # 핵심 내용 항목 수
   keywords: "5~10"           # 핵심 키워드 수
 
 search:

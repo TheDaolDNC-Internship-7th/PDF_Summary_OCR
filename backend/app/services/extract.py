@@ -75,7 +75,7 @@ _DET = re.compile(r"<\|det\|>.*?<\|/det\|>", re.S)
 # <BLOCK>종류[x0, y0, x1, y1]<FORK>내용 — 종류 뒤에 <LEVEL1> 같은 제목 단계가 붙기도 한다 (고해상도 입력에서 확인)
 _BLOCK = re.compile(r"<BLOCK>\s*[A-Za-z_]+\s*(?:<LEVEL\d+>)?\s*\[[^\]]*\]\s*(<FORK>)?")
 _TAGS = re.compile(r"<\|[^|>]*\|>|</?(PAGE|BLOCK|FORK)>|</?LEVEL\d+>")
-_BLOCKS = re.compile(r"<BLOCK>\s*([A-Za-z_]+)\s*(?:<LEVEL\d+>)?\s*\[([^\]]*)\]\s*<FORK>(.*?)(?=<BLOCK>|<PAGE>|\Z)", re.S)
+_BLOCKS = re.compile(r"<BLOCK>\s*([A-Za-z_]+)\s*(?:<LEVEL\d+>)?\s*\[([^\]]*)\]\s*(?:<FORK>)?(.*?)(?=<BLOCK>|<PAGE>|\Z)", re.S)
 _FIG = "\ue000FIG{}\ue000"                       # 그림 읽기 결과가 들어갈 자리 (마지막에 채움)
 _FIG_RE = re.compile(r"\ue000FIG(\d+)\ue000")
 
@@ -104,13 +104,42 @@ def parse_blocks(raw: str) -> list[tuple[str, tuple[float, float, float, float] 
     return out
 
 
+# 그림 읽기 모델이 '읽을 글자가 없다'고 답한 경우 (프롬프트로 '없음' 을 요청하지만 문장으로 답하기도 함)
+_NO_TEXT = re.compile(r"^\s*\(?\s*없음\s*\)?\s*$|보이지 않습니다|포함되어 있지 않|확인할 수 없습니다|읽을 수 있는 (글자|텍스트)가 없")
+
+
 def clean_figure_text(t: str) -> str:
-    """비전 모델이 붙이는 마크다운 강조·글머리표를 걷어낸다."""
+    """비전 모델이 붙이는 마크다운 강조·글머리표를 걷어낸다. '글자 없음' 답은 빈 문자열."""
+    if _NO_TEXT.search((t or "").strip()[:200]):
+        return ""
     t = re.sub(r"\*\*(.+?)\*\*", r"\1", t or "")
     t = re.sub(r"^\s*[*•]\s+", "- ", t, flags=re.M)
     t = re.sub(r"\\([*_#|\[\]()-])", r"\1", t)                     # 마크다운 이스케이프 \* → *
     t = re.sub(r"^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$\n?", "", t, flags=re.M)   # 표 구분줄 |---|---|
     return re.sub(r"\n{3,}", "\n\n", "\n".join(ln.rstrip() for ln in t.splitlines())).strip()
+
+
+def uncovered_ink(img: Image.Image, boxes: list[tuple[float, float, float, float]]) -> float:
+    """쪽 이미지의 '잉크'(배경색과 다른 픽셀) 중 OCR 블록 어디에도 안 들어간 비율.
+    OCR 모델이 그래프를 블록으로 표시조차 하지 않고 건너뛴 경우를 잡는다 (빈 여백은 잉크가 아니라 무시)."""
+    g = img.convert("L")
+    g.thumbnail((200, 200))
+    w, h = g.size
+    px = g.load()
+    covered = [[False] * w for _ in range(h)]
+    for x0, y0, x1, y1 in boxes:
+        for y in range(max(0, int(y0 * h / 1000)), min(h, int(y1 * h / 1000) + 1)):
+            for x in range(max(0, int(x0 * w / 1000)), min(w, int(x1 * w / 1000) + 1)):
+                covered[y][x] = True
+    hist = g.histogram()
+    bg = max(range(256), key=hist.__getitem__)          # 가장 흔한 밝기 = 배경 (흰색이 아닌 배경색도 처리)
+    ink = out = 0
+    for y in range(h):
+        for x in range(w):
+            if abs(px[x, y] - bg) > 25:
+                ink += 1
+                out += not covered[y][x]
+    return out / ink if ink else 0.0
 
 
 def _png(img: Image.Image, max_side: int) -> bytes:
@@ -143,6 +172,7 @@ def extract(data: bytes, kind: str, ai: AIService, cfg: dict, image_ocr: bool | 
     dpi, max_side, max_pages = int(ex.get("render_dpi", 150)), int(ex.get("max_side", 1600)), int(ex.get("max_pages", 300))
     fx = ex.get("figure_fill", {}) or {}
     fig_on, fig_min, fig_max = bool(fx.get("enabled", True)), float(fx.get("min_area_ratio", 0.03)), int(fx.get("max_per_page", 8))
+    fig_uncovered = float(fx.get("uncovered_ink_ratio", 0.25))
     t0 = time.perf_counter()
     pages: list[dict] = []
     models: list[str] = []                     # 실제로 쓴 OCR·그림 읽기 모델 (순서 유지)
@@ -157,21 +187,30 @@ def extract(data: bytes, kind: str, ai: AIService, cfg: dict, image_ocr: bool | 
         fig_jobs.append(png)
         return _FIG.format(len(fig_jobs) - 1)
 
-    def ocr_page(png: bytes, crop) -> str:
-        """쪽 전체 OCR. 내용이 빈 큰 그림 블록은 잘라서 그림 읽기 대기열로 (crop: 0~1000 좌표 → PNG)."""
+    def ocr_page(img: Image.Image, crop) -> str:
+        """쪽 전체 OCR. 내용이 빈 큰 블록(그래프·도표 — 종류 무관)은 잘라서 그림 읽기 대기열로 (crop: 0~1000 좌표 → PNG).
+        OCR 블록 밖에 잉크가 많이 남으면(모델이 그래프를 아예 건너뜀) 쪽 전체를 그림 읽기로 한 번 더."""
+        png = _png(img, max_side)
         raw, name = ai.ocr(png)
         used(name)
         blocks = parse_blocks(raw)
         if not blocks or not fig_on:
             return clean_ocr_text(raw)
-        parts, n = [], 0
+        parts, n, empties = [], 0, []
         for kind, box, content in blocks:
             area = (box[2] - box[0]) * (box[3] - box[1]) / 1e6 if box else 0
-            if kind == "image" and not content.strip() and area >= fig_min and n < fig_max:
-                parts.append(queue_fig(crop(box)))
-                n += 1
-            else:
-                parts.append(clean_ocr_text(content))
+            if not clean_ocr_text(content).strip():
+                empties.append(kind)
+                if area >= fig_min and n < fig_max:
+                    parts.append(queue_fig(crop(box)))
+                    n += 1
+                    continue
+            parts.append(clean_ocr_text(content))
+        miss = uncovered_ink(img, [b for _, b, _ in blocks if b])
+        log.info("ocr blocks=%d 빈블록=%s 그림읽기=%d 블록밖잉크=%.0f%%", len(blocks),
+                 ",".join(empties) or "-", n, miss * 100)
+        if miss >= fig_uncovered:
+            parts.append(queue_fig(png))
         return "\n".join(p for p in parts if p.strip())
 
     try:
@@ -203,7 +242,7 @@ def extract(data: bytes, kind: str, ai: AIService, cfg: dict, image_ocr: bool | 
                             r = pymupdf.Rect(R.x0 + R.width * b[0] / 1000, R.y0 + R.height * b[1] / 1000,
                                              R.x0 + R.width * b[2] / 1000, R.y0 + R.height * b[3] / 1000)
                             return pdf_layout.render_region(page, r, max_side)
-                        pages.append({"page_no": i + 1, "text": ocr_page(_png(img, max_side), crop), "source": "ocr"})
+                        pages.append({"page_no": i + 1, "text": ocr_page(img, crop), "source": "ocr"})
                         continue
                     text = plan.text
                     for r in plan.regions:                             # '그림 속 글자도 읽기': 그래프 영역 → 그림 읽기
@@ -226,7 +265,7 @@ def extract(data: bytes, kind: str, ai: AIService, cfg: dict, image_ocr: bool | 
                     w, h = frame.size
                     return _png(frame.crop((int(w * b[0] / 1000), int(h * b[1] / 1000),
                                             int(w * b[2] / 1000), int(h * b[3] / 1000))), max_side)
-                pages.append({"page_no": i + 1, "text": ocr_page(_png(frame, max_side), crop), "source": "ocr"})
+                pages.append({"page_no": i + 1, "text": ocr_page(frame, crop), "source": "ocr"})
 
         # 그림 읽기: 모아둔 그림을 한꺼번에 (실패해도 추출 전체는 계속 — 그 그림만 비움)
         results: dict[int, str] = {}

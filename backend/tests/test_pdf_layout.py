@@ -159,6 +159,7 @@ def test_upload_image_ocr_option(make_client):
 
 
 # --- 그림 채우기: OCR 모델이 내용 없이 남긴 큰 image 블록 → 잘라서 그림 읽기 모델로 ---
+NO_INK_FALLBACK = {"extract": {"figure_fill": {"uncovered_ink_ratio": 2}}}
 
 def test_parse_blocks_handles_level_tags():
     raw = ("<PAGE><BLOCK>title<LEVEL1>[10, 20, 990, 60]<FORK>인구 현황\n"
@@ -181,7 +182,7 @@ def test_infographic_page_empty_image_blocks_are_filled():
     p = doc.new_page()
     p.insert_image(p.rect, stream=_png(600, 850))
     ai = CountingAI()
-    pages, ocr_model, _, _ = extract.extract(doc.tobytes(), "pdf", ai, {})
+    pages, ocr_model, _, _ = extract.extract(doc.tobytes(), "pdf", ai, NO_INK_FALLBACK)
     assert ai.calls == 1 and ai.figs == 1 and ocr_model == "fake-ocr + fake-figure"
     assert pages[0]["source"] == "ocr" and "[그림]\n제목: 가짜 그래프" in pages[0]["text"]
     assert "\ue000" not in pages[0]["text"]
@@ -206,5 +207,58 @@ def test_figure_fill_can_be_disabled_and_failure_is_not_fatal():
 
 def test_image_file_empty_block_is_filled():
     ai = CountingAI()
-    pages, *_ = extract.extract(_png(800, 600), "image", ai, {})
+    pages, *_ = extract.extract(_png(800, 600), "image", ai, NO_INK_FALLBACK)
     assert ai.figs == 1 and "[그림]" in pages[0]["text"]
+
+
+class LayoutAI(CountingAI):
+    """정해 둔 OCR 출력을 돌려주는 가짜."""
+    def __init__(self, raw, fig="제목: 그래프\n- 19~29세: 없음 30.9%, 있음 69.1%"):
+        super().__init__()
+        self.raw, self.fig = raw, fig
+
+    def ocr(self, png):
+        self.calls += 1
+        return self.raw, "fake-ocr"
+
+    def figure(self, png):
+        self.figs += 1
+        return self.fig, "fake-figure"
+
+
+def _chart_image() -> bytes:
+    """왼쪽: 제목 글자 자리, 오른쪽 절반: 막대그래프 (잉크)."""
+    im = Image.new("RGB", (1000, 400), "white")
+    d = ImageDraw.Draw(im)
+    d.rectangle([20, 20, 300, 60], fill=(30, 30, 30))
+    for i in range(5):
+        d.rectangle([550, 60 + i * 60, 550 + 80 * (i + 1) // 2 + 100, 90 + i * 60], fill=(30, 120, 170))
+    buf = io.BytesIO()
+    im.save(buf, "PNG")
+    return buf.getvalue()
+
+
+def test_empty_block_of_any_type_is_filled():
+    """그래프를 image 가 아닌 다른 종류(chart·table 등)로 내용 없이 표시해도 그림 읽기로 채운다. <FORK> 가 빠진 블록도."""
+    raw = "<PAGE><BLOCK>title[20, 50, 300, 150]<FORK>결혼 계획\n<BLOCK>chart[540, 100, 1000, 900]<FORK>\n<BLOCK>table[540, 100, 1000, 900]"
+    ai = LayoutAI(raw)
+    pages, *_ = extract.extract(_chart_image(), "image", ai, NO_INK_FALLBACK)
+    assert ai.figs == 2 and pages[0]["text"].count("[그림]") == 2 and "결혼 계획" in pages[0]["text"]
+
+
+def test_skipped_chart_triggers_full_page_figure_read():
+    """OCR 이 오른쪽 그래프를 블록으로 표시조차 안 하면(블록 밖 잉크 많음) 쪽 전체를 그림 읽기로 한 번 더."""
+    ai = LayoutAI("<PAGE><BLOCK>title[20, 50, 300, 150]<FORK>결혼 계획\n")
+    pages, *_ = extract.extract(_chart_image(), "image", ai, {})
+    assert ai.figs == 1 and "69.1%" in pages[0]["text"]
+    covered = LayoutAI("<PAGE><BLOCK>title[20, 50, 300, 150]<FORK>결혼 계획\n<BLOCK>text[540, 100, 1000, 900]<FORK>19~29세 69.1%")
+    extract.extract(_chart_image(), "image", covered, {})
+    assert covered.figs == 0                                   # 블록이 그래프를 덮고 내용도 있으면 추가 읽기 없음
+
+
+def test_figure_model_no_text_answer_is_dropped():
+    """사진만 있는 블록에 그림 읽기 모델이 '글자 없음' 이라고 답하면 원문에 넣지 않는다."""
+    raw = "<PAGE><BLOCK>title[20, 50, 300, 150]<FORK>결혼 계획\n<BLOCK>image[0, 0, 500, 1000]<FORK>\n"
+    for answer in ["없음", "이미지에 텍스트나 숫자가 포함된 그래프, 도표, 인포그래픽이 보이지 않습니다. 제공된 이미지는 두 사람이 서 있는 사진입니다."]:
+        pages, *_ = extract.extract(_chart_image(), "image", LayoutAI(raw, answer), NO_INK_FALLBACK)
+        assert "[그림]" not in pages[0]["text"] and "보이지 않습니다" not in pages[0]["text"]
