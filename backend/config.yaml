@@ -7,8 +7,10 @@ server:
   port: 8000
   cors_origins: ["http://localhost:3000", "http://127.0.0.1:3000"]
 
+# DB(PostgreSQL 16 + pgvector) 접속 정보는 비밀번호가 들어가므로 여기가 아니라 backend/.env 의 DATABASE_URL 에 둔다.
+
 storage:
-  data_dir: data             # SQLite DB + 업로드 원본 저장 위치
+  data_dir: data             # 업로드 원본 저장 위치 (data/uploads/). DB 는 PostgreSQL
   log_dir: logs              # 파일 로그 (NFR-08)
 
 upload:

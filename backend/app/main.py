@@ -10,13 +10,15 @@ import time
 from contextlib import asynccontextmanager
 from logging.handlers import RotatingFileHandler
 
+import psycopg
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from psycopg_pool import PoolTimeout
 
 from . import config, db
-from .errors import AppError
+from .errors import AppError, DBError
 from .routers import documents, search
 from .services import ai as ai_service
 
@@ -48,11 +50,12 @@ def create_app(cfg: dict | None = None, ai: ai_service.AIService | None = None) 
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        db.init(config.resolve(cfg.get("storage", {}).get("data_dir", "data")) / "pdfbrief.db")
+        db.init(config.database_url(cfg))              # PostgreSQL 접속 + 스키마 적용 (실패하면 시작하지 않음)
         app.state.ai = ai or ai_service.create(cfg)
-        log.info("started ai_mode=%s", app.state.ai.mode)
+        log.info("started ai_mode=%s db=postgresql", app.state.ai.mode)
         yield
         app.state.ai.shutdown()                        # 띄운 llama-server 종료
+        db.close()
 
     app = FastAPI(title="PDF Brief AI", version="0.1.0", lifespan=lifespan)
     app.add_middleware(CORSMiddleware, allow_origins=cfg.get("server", {}).get("cors_origins", ["*"]),
@@ -72,6 +75,13 @@ def create_app(cfg: dict | None = None, ai: ai_service.AIService | None = None) 
         level = logging.ERROR if exc.status >= 500 else logging.WARNING
         log.log(level, "%s %s: %s (%s)", request.url.path, exc.code, exc.detail, exc.msg_id)
         return JSONResponse(exc.payload(), status_code=exc.status)
+
+    async def db_down(request: Request, exc: Exception):
+        log.error("DB 연결 오류 %s: %s", request.url.path, exc)
+        return JSONResponse(DBError(str(exc)[:300]).payload(), status_code=DBError.status)
+
+    app.add_exception_handler(psycopg.OperationalError, db_down)   # DB 컨테이너가 꺼짐 등
+    app.add_exception_handler(PoolTimeout, db_down)                # 연결 풀이 DB 에 닿지 못함
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(request: Request, exc: RequestValidationError):

@@ -56,7 +56,7 @@
 
 ## 결정된 사항 (이전 열린 질문)
 - 임베딩 용도 → **유사 문서 검색(FR-14)** (요구사항 정의서)
-- DB → **SQLite** (단일 사용자 로컬, ARCHITECTURE D8)
+- DB → **PostgreSQL 16 + pgvector** (2026-11-30 팀 결정, ARCHITECTURE D12). 처음에는 SQLite 로 구현했다가 전환
 - 모델 로딩 → 기본은 한 번에 하나씩 순차 로딩(`max_loaded: 1`), RAM 여유가 있으면 설정으로 늘림
 
 ## 열린 질문

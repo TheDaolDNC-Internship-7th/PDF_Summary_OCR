@@ -3,6 +3,7 @@
 요약이 끝난 문서는 본문을 청크로 나눠 임베딩해 저장한다(백그라운드).
 - 질의 문장: 질의 벡터와 각 문서 청크의 최대 유사도
 - 기준 문서: 그 문서 청크들의 평균 벡터로 같은 방식 (자기 자신 제외)
+유사도 계산은 PostgreSQL pgvector 가 한다 (코사인 거리 <=>, HNSW 인덱스).
 """
 from __future__ import annotations
 
@@ -11,7 +12,7 @@ import logging
 import numpy as np
 
 from .. import db
-from ..errors import NotFound
+from ..errors import AIFailed, NotFound
 from .ai import AIService
 
 log = logging.getLogger("pdfbrief.search")
@@ -44,6 +45,9 @@ def index_document(doc_id: int, ai: AIService, cfg: dict) -> int:
     for i in range(0, len(chunks), 16):
         v, model = ai.embed([c["text"] for c in chunks[i:i + 16]])
         vectors += v
+    dim = len(vectors[0]) if vectors else 0
+    if dim != db.EMBED_DIM:
+        raise AIFailed(f"임베딩 차원 {dim} ≠ DB 컬럼 VECTOR({db.EMBED_DIM}). 임베딩 모델을 바꿨다면 스키마도 바꿔야 함")
     db.save_chunks(doc_id, [{**c, "vector": v} for c, v in zip(chunks, vectors)], model)
     log.info("indexed document=%s chunks=%d model=%s", doc_id, len(chunks), model)
     return len(chunks)
@@ -62,26 +66,20 @@ def similar(ai: AIService, cfg: dict, q: str | None = None, document_id: int | N
     """[(document_id, score)] 유사도 높은 순, 색인된 문서 수."""
     top_k = top_k or int(cfg.get("search", {}).get("top_k", 10))
     model = ai.embed_model()
-    ids, mat = db.all_chunk_vectors(model)
-    indexed = len(set(ids.tolist()))
-    if mat.size == 0:
-        return [], 0
+    indexed = db.indexed_count(model)
     if document_id is not None:
-        own = mat[ids == document_id]
-        if own.size == 0:
-            if db.get_document(document_id) is None:
-                raise NotFound(f"document {document_id}")
-            index_document(document_id, ai, cfg)            # 아직 색인 전이면 지금 만든다
-            ids, mat = db.all_chunk_vectors(model)
-            own = mat[ids == document_id]
-        qv = own.mean(axis=0)
+        if db.get_document(document_id) is None:
+            raise NotFound(f"document {document_id}")
+        qv = db.document_centroid(document_id, model)
+        if qv is None:                                  # 아직 색인 전이면 지금 만든다
+            index_document(document_id, ai, cfg)
+            qv = db.document_centroid(document_id, model)
+            indexed = db.indexed_count(model)
+        if qv is None:
+            return [], indexed
     else:
+        if indexed == 0:
+            return [], 0
         qv = np.asarray(ai.embed([q or ""])[0][0], dtype=np.float32)
-    qv = qv / (np.linalg.norm(qv) + 1e-12)
-    sims = mat @ qv
-    best: dict[int, float] = {}
-    for d, s in zip(ids.tolist(), sims.tolist()):
-        if d != document_id and s > best.get(d, -1.0):
-            best[d] = s
-    ranked = sorted(best.items(), key=lambda x: -x[1])[:top_k]
-    return [(d, round(float(s), 4)) for d, s in ranked], indexed
+    ranked = db.nearest_documents(qv, model, top_k, exclude=document_id)
+    return [(d, round(s, 4)) for d, s in ranked], indexed

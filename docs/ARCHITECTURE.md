@@ -6,7 +6,7 @@
 |---|---|---|
 | 프론트엔드 | React 19 + TypeScript + Vite, Axios, pdf.js(미리보기) — `frontend/`, 포트 3000 | 구현 (가짜 AI 로 화면 검증) |
 | 백엔드 | Python ≥3.10, FastAPI + uvicorn, uv — `backend/`, 포트 8000 | 구현 (가짜 AI 로 API 검증) |
-| DB | SQLite (`backend/data/pdfbrief.db`) — 단일 사용자 로컬 실행 | D8 |
+| DB | **PostgreSQL 16 + pgvector 0.5+ · pg_trgm**, 드라이버 psycopg 3 (연결 풀). Docker `pgvector/pgvector:pg16`, 컨테이너 `pdfbrief-db`, 127.0.0.1:5432, 접속 정보 `.env` DATABASE_URL | D12 (D8 대체) |
 | 텍스트 추출 | PyMuPDF 텍스트 레이어 우선 → 글자 없는 페이지만 OCR | D3 |
 | 모델 서빙 | **llama.cpp `llama-server`** (백엔드가 자동 기동/종료), GGUF. ChatGPT 는 OpenAI API(선택) | D6, D7 |
 | OCR 모델 | 1순위 Unlimited-OCR-2 Q6_K (패치 llama.cpp b11913) → 없으면 Gemma 4 E2B 비전 | 후보 (최종 선정 전) |
@@ -20,10 +20,11 @@
 
 ```
 README.md (설치·실행), BENCH_GUIDE.md (모델 벤치 가이드), CLAUDE.md
+deliverables/ 과제 산출물 (WBS, 요구사항·아키텍처·화면 정의서, ERD, 테스트, 매뉴얼)
 docs/        PRD · DEV_PLAN · DEVLOG · ARCHITECTURE · references/(과제 가이드, 요구사항 정의서, 화면 정의서)
 report/      작업 보고서
 frontend/    React 화면 (SCR-01~05)
-backend/     FastAPI (IF-01~06) — config.yaml(모델·제한값), app/{routers,services}, tests/
+backend/     FastAPI (IF-01~06) — config.yaml(모델·제한값), schema.sql(물리 스키마), app/{routers,services}, tests/
 bench/       모델 선정용 단위 테스트·벤치마크 (backend 가 model_bench 모듈을 재사용)
 ```
 
@@ -37,26 +38,29 @@ bench/       모델 선정용 단위 테스트·벤치마크 (backend 가 model_
                                                       ├─ services/export    .txt / .pdf(한글 폰트)
                                                       ├─ services/ai        LocalAI ─▶ model_bench.llamacpp ─▶ llama-server (OCR·LLM·임베딩, 동시 max_loaded 개)
                                                       │                     └─ ChatGPT(OpenAI API, 선택) / FakeAI(개발·테스트)
-                                                      └─ db (SQLite)
+                                                      └─ db (psycopg 3 풀) ─▶ PostgreSQL 16 + pgvector (Docker, 127.0.0.1:5432)
 ```
 
 ### 처리 흐름 (화면 정의서 2장)
 1. 화면이 파일을 고르면 즉시 형식·크기 검사, pdf.js 로 미리보기 + 스캔 페이지 여부 판별(처리 단계 문구용)
 2. IF-01: 확장자 + 파일 서명 검증 → 페이지별 텍스트 레이어 추출, 글자 < 20자 페이지만 OCR → DB 저장
 3. IF-02: 원문 ≤ 6,000자면 한 번에, 넘으면 조각별 메모(map) → 메모 합쳐 최종 JSON(reduce). 키워드 페이지는 백엔드가 원문에서 직접 찾음
-4. IF-02 응답 후 백그라운드에서 청크 임베딩 저장 (유사 문서 검색용, 실패해도 요약에 영향 없음)
+4. IF-02 응답 후 백그라운드에서 청크 임베딩 저장 (유사 문서 검색용, 실패해도 요약에 영향 없음). 유사도 계산은 pgvector(`<=>`, HNSW)
 5. 화면은 IF-04 로 원문·요약·키워드를 받아 SCR-03/04 표시
 
-### DB (ERD — FR-12)
-| 테이블 | 키 | 주요 컬럼 |
-|---|---|---|
-| documents | id | file_name, stored_path, file_size, file_type(pdf/image), page_count, ocr_used, ocr_model, extract_s, created_at |
-| pages | (document_id, page_no) | text, source(text_layer/ocr) |
-| summaries | document_id | overview, key_points(JSON), conclusion, llm(local/openai), llm_model, elapsed_s, created_at |
-| keywords | (document_id, idx) | word, category, pages(JSON) |
-| chunks | (document_id, idx) | page_no, text, model, vector(float32 BLOB) |
+### DB (물리 ERD — FR-12)
+근거: `deliverables/200_분석설계/260. ERD` (물리 ERD 다이어그램). DDL: `backend/schema.sql` (백엔드 시작 시 자동 적용, IF NOT EXISTS).
 
-documents 1─N pages · 1─1 summaries(다시 요약하면 덮어씀) · 1─N keywords · 1─N chunks. 삭제는 CASCADE.
+| 테이블 | PK | 주요 컬럼 (타입·제약) | 인덱스 |
+|---|---|---|---|
+| documents | id BIGINT IDENTITY | file_name VARCHAR(255), stored_path TEXT UNIQUE, file_size INT >0, file_type ∈ {pdf,image}, page_count INT >0, ocr_used BOOL, ocr_model VARCHAR(100)?, extract_s NUMERIC(8,2)?, created_at TIMESTAMPTZ | created_at DESC, file_name trgm GIN |
+| pages | (document_id, page_no ≥1) | text TEXT, source ∈ {text_layer, ocr} | — |
+| summaries | document_id | overview TEXT, key_points JSONB(array), conclusion TEXT, llm ∈ {local, openai}, llm_model VARCHAR(100), elapsed_s NUMERIC(8,2)?, created_at | — |
+| keywords | (document_id, idx SMALLINT ≥0) | word VARCHAR(100), category VARCHAR(50), pages INTEGER[] | word·category trgm GIN, pages GIN |
+| chunks | (document_id, idx ≥0) | page_no INT, text TEXT, model VARCHAR(100), embedding VECTOR(1024) | model, embedding HNSW(cosine) |
+
+documents 1─1..N pages · 1─0..1 summaries(다시 요약하면 덮어씀) · 1─0..N keywords · 1─0..N chunks. 모두 ON DELETE CASCADE.
+원본 파일은 DB 밖 `backend/data/uploads/{uuid}.{확장자}` (stored_path 가 가리킴).
 
 ## 설계 결정
 
@@ -102,7 +106,7 @@ documents 1─N pages · 1─1 summaries(다시 요약하면 덮어씀) · 1─N
 - 대가: 백엔드 설치 시 bench 의 의존성(streamlit 등)도 함께 설치됨. 필요해지면 공통 부분을 별도 패키지로 분리.
 - 모델 호출은 lock 으로 한 번에 하나 (`-np 1`, 메모리 절약). `max_loaded` 개까지 서버를 유지(기본 1 → OCR·LLM·임베딩 전환 시 재로딩).
 
-### D8. 저장소는 SQLite, 유사 검색은 numpy 코사인 (2026-11-28)
+### D8. ~~저장소는 SQLite, 유사 검색은 numpy 코사인~~ (2026-11-28, **D12 로 대체**)
 - 요구사항이 단일 사용자 로컬 실행·인증 없음이라 별도 DB 서버 불필요. 임베딩은 BLOB 으로 저장하고 검색 시 전부 읽어 행렬곱 — 문서 수천 건까지 충분.
 - 질의 검색 = 질의 벡터와 각 문서 청크의 최대 유사도, 문서 기준 검색 = 그 문서 청크 평균 벡터 (자기 자신 제외).
 
@@ -120,6 +124,20 @@ documents 1─N pages · 1─1 summaries(다시 요약하면 덮어씀) · 1─N
 ### D11. 가짜 AI 모드 (2026-11-28)
 - `ai.mode: fake` 또는 `PDFBRIEF_FAKE_AI=1`: 모델 없이 결정적 응답(원문 문장·빈출 단어 기반). 화면/API 개발, 자동 테스트,
   모델이 없는 팀원의 화면 확인용. 화면 상단에 '가짜 AI 모드' 표시.
+
+### D12. PostgreSQL 16 + pgvector 로 전환 (2026-11-30, 팀 결정)
+- 근거: 아키텍처 정의서(220)·물리 ERD(260)·운영자 매뉴얼(530). 스키마는 ERD 3장 컬럼 정의를 그대로 옮김 (`backend/schema.sql`).
+- 드라이버 psycopg 3 + psycopg_pool(최대 5), pgvector 어댑터. 시작 시 스키마 자동 적용 → 접속 실패면 백엔드가 시작하지 않고 이유를 로그에 남김.
+  실행 중 DB 끊김(OperationalError, PoolTimeout)은 503 + MSG-05.
+- 목록 검색(IF-03): ILIKE + pg_trgm GIN. 검색어의 `%`·`_`·`\` 는 이스케이프해 글자 그대로 찾음 (DF-04, MIG-05).
+  목록·유사 검색 결과의 키워드·요약 여부는 문서별 반복 조회 대신 `ANY(ids)` 한 번으로.
+- 유사 검색(IF-06): `ORDER BY embedding <=> q LIMIT k*20` 으로 HNSW 인덱스를 타고, 문서별 최고 점수로 묶음. 문서 기준은 `AVG(embedding)`.
+  임베딩 차원은 VECTOR(1024) 고정 → 차원이 다른 모델로 바꾸면 스키마 변경 필요 (색인 시 미리 검사해 이유를 남김). 가짜 AI 임베딩도 1024차원.
+- 컬럼 길이(VARCHAR) 초과값은 앱이 잘라 저장 (키워드 100자·분류 50자·파일명 255자는 확장자 유지).
+- TIMESTAMPTZ 는 UTC 로 저장되고, API 는 이 PC 현지 시각으로 돌려줌 (목록의 업로드일이 하루 밀리지 않게).
+- 테스트: 운영 DB 와 분리된 `pdfbrief_test` (MIG-09). 이름이 `_test` 로 끝나지 않으면 테스트가 거부. 테스트마다 TRUNCATE.
+- 기존 SQLite 데이터는 `python -m app.migrate_sqlite` 로 이전 (문서 ID 유지, 재실행 안전, 1024차원이 아닌 청크는 건너뛰고 reindex 안내).
+- 산출물과 다른 점: 운영자 매뉴얼은 `docker cp schema.sql` 로 테이블을 만들지만, 백엔드가 자동 적용하므로 이 단계는 선택.
 
 ## 측정 결과 — llama.cpp (M1 Pro 16GB, llama.cpp build 12774, 합성 샘플)
 

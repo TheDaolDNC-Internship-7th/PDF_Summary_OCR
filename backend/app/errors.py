@@ -52,3 +52,8 @@ class AIUnavailable(AIFailed):
 class NotFound(AppError):
     status, code = 404, "NOT_FOUND"
     message = "문서를 찾을 수 없습니다."
+
+
+class DBError(AppError):
+    status, code, msg_id = 503, "DB_UNAVAILABLE", "MSG-05"
+    message = "서버에 연결할 수 없습니다. 잠시 후 다시 시도해 주세요."

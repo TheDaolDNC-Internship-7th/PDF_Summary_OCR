@@ -1,0 +1,69 @@
+-- PDF Brief AI 물리 스키마 — PostgreSQL 16 + pgvector + pg_trgm
+-- 근거: deliverables/200_분석설계/260. ERD (물리 ERD 다이어그램) 3장 컬럼 정의
+-- 여러 번 실행해도 안전 (IF NOT EXISTS). 백엔드가 시작할 때 자동 적용하며, 운영자 매뉴얼처럼 psql 로 직접 실행해도 된다.
+
+CREATE EXTENSION IF NOT EXISTS vector;     -- 임베딩 벡터·코사인 거리 (IF-06)
+CREATE EXTENSION IF NOT EXISTS pg_trgm;    -- ILIKE '%검색어%' 인덱스 (IF-03)
+
+-- 3.1 documents: 업로드 1건 (IF-01)
+CREATE TABLE IF NOT EXISTS documents (
+    id          BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    file_name   VARCHAR(255) NOT NULL,
+    stored_path TEXT         NOT NULL UNIQUE,                 -- data/uploads/{uuid}.{확장자}
+    file_size   INTEGER      NOT NULL CHECK (file_size > 0),
+    file_type   VARCHAR(10)  NOT NULL CHECK (file_type IN ('pdf', 'image')),
+    page_count  INTEGER      NOT NULL CHECK (page_count > 0),
+    ocr_used    BOOLEAN      NOT NULL DEFAULT FALSE,
+    ocr_model   VARCHAR(100),
+    extract_s   NUMERIC(8,2),
+    created_at  TIMESTAMPTZ  NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS ix_documents_created_at ON documents (created_at DESC);
+CREATE INDEX IF NOT EXISTS ix_documents_file_name_trgm ON documents USING gin (file_name gin_trgm_ops);
+
+-- 3.2 pages: 페이지 원문 (FR-03·04)
+CREATE TABLE IF NOT EXISTS pages (
+    document_id BIGINT      NOT NULL REFERENCES documents (id) ON DELETE CASCADE,
+    page_no     INTEGER     NOT NULL CHECK (page_no >= 1),
+    text        TEXT        NOT NULL,
+    source      VARCHAR(10) NOT NULL CHECK (source IN ('text_layer', 'ocr')),
+    PRIMARY KEY (document_id, page_no)
+);
+
+-- 3.3 summaries: 요약 (FR-06·07) — 문서당 최대 1건, 다시 요약하면 덮어씀
+CREATE TABLE IF NOT EXISTS summaries (
+    document_id BIGINT       PRIMARY KEY REFERENCES documents (id) ON DELETE CASCADE,
+    overview    TEXT         NOT NULL,
+    key_points  JSONB        NOT NULL CHECK (jsonb_typeof(key_points) = 'array'),
+    conclusion  TEXT         NOT NULL,
+    llm         VARCHAR(10)  NOT NULL CHECK (llm IN ('local', 'openai')),
+    llm_model   VARCHAR(100) NOT NULL,
+    elapsed_s   NUMERIC(8,2),
+    created_at  TIMESTAMPTZ  NOT NULL DEFAULT now()
+);
+
+-- 3.4 keywords: 키워드 (FR-05·08) — idx 는 화면 표시 순서
+CREATE TABLE IF NOT EXISTS keywords (
+    document_id BIGINT       NOT NULL REFERENCES documents (id) ON DELETE CASCADE,
+    idx         SMALLINT     NOT NULL CHECK (idx >= 0),
+    word        VARCHAR(100) NOT NULL,
+    category    VARCHAR(50)  NOT NULL,
+    pages       INTEGER[]    NOT NULL DEFAULT '{}',          -- 백엔드가 원문에서 찾은 등장 쪽
+    PRIMARY KEY (document_id, idx)
+);
+CREATE INDEX IF NOT EXISTS ix_keywords_word_trgm ON keywords USING gin (word gin_trgm_ops);
+CREATE INDEX IF NOT EXISTS ix_keywords_category_trgm ON keywords USING gin (category gin_trgm_ops);
+CREATE INDEX IF NOT EXISTS ix_keywords_pages ON keywords USING gin (pages);
+
+-- 3.5 chunks: 검색 청크·임베딩 (FR-14) — bge-m3 1,024차원
+CREATE TABLE IF NOT EXISTS chunks (
+    document_id BIGINT       NOT NULL REFERENCES documents (id) ON DELETE CASCADE,
+    idx         INTEGER      NOT NULL CHECK (idx >= 0),
+    page_no     INTEGER      NOT NULL,
+    text        TEXT         NOT NULL,
+    model       VARCHAR(100) NOT NULL,                        -- 검색은 현재 설정 모델과 같은 행만 사용
+    embedding   VECTOR(1024) NOT NULL,
+    PRIMARY KEY (document_id, idx)
+);
+CREATE INDEX IF NOT EXISTS ix_chunks_model ON chunks (model);
+CREATE INDEX IF NOT EXISTS ix_chunks_embedding_hnsw ON chunks USING hnsw (embedding vector_cosine_ops);

@@ -17,9 +17,10 @@ def similar(request: Request, q: str | None = None, document_id: int | None = No
     if not (q and q.strip()) and document_id is None:
         raise AppError("q 또는 document_id 필요", message="검색할 문장을 입력해 주세요.")
     ranked, indexed = search.similar(request.app.state.ai, config.get(), q=q, document_id=document_id, top_k=top_k)
-    docs = db.documents_by_ids([d for d, _ in ranked])
+    ids = [d for d, _ in ranked]
+    docs, kws = db.documents_by_ids(ids), db.keywords_for(ids)
     items = [SimilarItem(document_id=d, file_name=docs[d]["file_name"], created_at=docs[d]["created_at"],
-                         keywords=[k["word"] for k in db.get_keywords(d)], score=s)
+                         keywords=kws.get(d, []), score=s)
              for d, s in ranked if d in docs]
     return SimilarResponse(items=items, indexed_documents=indexed)
 

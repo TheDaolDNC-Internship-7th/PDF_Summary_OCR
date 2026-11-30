@@ -1,5 +1,16 @@
 # DEVLOG.md
 
+## v0.06 (예정) — 2026-11-30 · DB 전환: SQLite → PostgreSQL 16 + pgvector
+- 물리 ERD(deliverables 260) 컬럼 정의 그대로 `backend/schema.sql` 작성 (CHECK·FK CASCADE·trgm GIN·HNSW), 시작 시 자동 적용
+- `app/db.py` psycopg 3 + 연결 풀로 재작성 (함수 형태 유지), DB 끊김 → 503 MSG-05
+- 유사 검색을 pgvector `<=>` + HNSW 로 (numpy 전체 로드 제거), 목록 검색 ILIKE 이스케이프 (DF-04 / MIG-05), 목록 N+1 조회 제거
+- 테스트 DB 분리 (MIG-09, 이름 `_test` 강제), Postgres 전용 테스트 9건 추가 → pytest 41건
+- SQLite 데이터 이전 스크립트 `python -m app.migrate_sqlite` (ID 유지, 재실행 안전) — 실제 데이터 복사본으로 확인
+- README: Docker DB 생성·.env·이전·테스트 DB·백업·문제 해결
+- 상세: `report/2026-11-30-postgres-pgvector.md`
+- (이어서) 운영 DB `pdfbrief-db` 생성 — 이 Mac 은 5432 를 로컬 PostgreSQL 17 이 사용해 5434 로 개방, `.env` 작성, SQLite 데이터 이전,
+  pytest 41 통과. README 에 포트 충돌 안내 추가
+
 ## v0.04 (예정) — 2026-11-28 · 완성 프로그램 1차 (프론트·백엔드·3모델 연결)
 - 근거 문서 반영: 요구사항 정의서(FR/NFR/IF), 화면 정의서(SCR/MSG) → DEV_PLAN Phase 2~4 재구성, PRD·ARCHITECTURE 갱신
 - `backend/` (FastAPI): IF-01~06 + 설정/원본/재색인 API, SQLite(문서·페이지·요약·키워드·청크), 파일 서명 검증, 텍스트 레이어 우선 + OCR,

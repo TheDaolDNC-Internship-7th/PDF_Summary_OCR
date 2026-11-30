@@ -29,6 +29,9 @@
 - ✅ 2-4. IF-03 목록·검색(FR-13), IF-04 상세, IF-05 .txt/.pdf 다운로드(한글 폰트, FR-10·11)
 - ✅ 2-5. IF-06 유사 문서 검색: 요약 후 청크 임베딩 저장, 질의/문서 기준 검색(FR-14)
 - ✅ 2-6. 테스트: 가짜 AI 모드로 API 전 구간 pytest 32건 (실제 모델 확인은 사용자)
+- ✅ 2-7. **DB 전환 SQLite → PostgreSQL 16 + pgvector** (물리 ERD 기준 `schema.sql`, psycopg 3, ILIKE 이스케이프 DF-04,
+  pgvector 유사 검색, 테스트 DB 분리 MIG-09, SQLite 이전 스크립트) — pytest 41건, 화면 스모크 23항목 (Postgres + 가짜 AI)
+- ✅ 2-8. 운영 DB 컨테이너 `pdfbrief-db` 생성·기존 데이터 이전 (M1 Pro: 5432 를 로컬 PostgreSQL 17 이 써서 5434 로 개방)
 
 ## Phase 3 — 프론트엔드 UI (React) ✅
 근거: `docs/references/PDF Brief AI 시스템 프로그램설계서(화면 정의서).pdf` (SCR-01~05, MSG-01~08)

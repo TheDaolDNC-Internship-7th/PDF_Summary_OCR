@@ -6,7 +6,8 @@ PDF·이미지 문서를 올리면 **로컬 AI 모델**로 텍스트를 추출(�
 | 폴더 | 내용 |
 |---|---|
 | `frontend/` | 화면 (React + TypeScript + Vite, Axios) — http://localhost:3000 |
-| `backend/` | API 서버 (Python FastAPI, SQLite) — http://localhost:8000 |
+| `backend/` | API 서버 (Python FastAPI) — http://localhost:8000 |
+| DB | PostgreSQL 16 + pgvector (Docker 컨테이너 `pdfbrief-db`, 127.0.0.1:5432) |
 | `bench/` | 모델 선정용 테스트 도구 — 사용법은 [BENCH_GUIDE.md](BENCH_GUIDE.md) |
 | `docs/` | 요구사항·설계 문서 (PRD, ARCHITECTURE, DEV_PLAN, 요구사항 정의서·화면 정의서 PDF) |
 
@@ -19,6 +20,7 @@ PDF·이미지 문서를 올리면 **로컬 AI 모델**로 텍스트를 추출(�
 | **uv** (파이썬 실행 도구) | Mac: `curl -LsSf https://astral.sh/uv/install.sh \| sh` · Windows: `powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 \| iex"` |
 | **Node.js 20 이상** | https://nodejs.org (LTS) |
 | **llama.cpp** (모델 실행 엔진) | Mac: `brew install llama.cpp` · Windows: [BENCH_GUIDE.md 1-3](BENCH_GUIDE.md#1-3-llamacpp-설치-모델-실행-엔진) |
+| **Docker Desktop** (DB 실행) | https://www.docker.com/products/docker-desktop |
 
 ```bash
 git clone https://github.com/TheDaolDNC-Internship-7th/PDF_Summary_OCR.git
@@ -26,6 +28,34 @@ cd PDF_Summary_OCR
 
 cd backend && uv sync && cd ..          # 백엔드 라이브러리
 cd frontend && npm install && cd ..     # 프론트 라이브러리
+```
+
+### DB 만들기 (PostgreSQL 16 + pgvector)
+
+`<비밀번호>` 는 직접 정하고 문서·메신저에 적지 마세요. 포트는 이 PC 에서만 접속되도록 127.0.0.1 에만 엽니다.
+
+```bash
+docker run -d --name pdfbrief-db --restart unless-stopped \
+  -e POSTGRES_USER=pdfbrief -e POSTGRES_PASSWORD=<비밀번호> -e POSTGRES_DB=pdfbrief \
+  -p 127.0.0.1:5432:5432 -v pdfbrief-pgdata:/var/lib/postgresql/data pgvector/pgvector:pg16
+
+docker exec pdfbrief-db pg_isready -U pdfbrief                       # "accepting connections" 이면 정상
+docker exec pdfbrief-db createdb -U pdfbrief pdfbrief_test           # 테스트 전용 DB (pytest 용, 선택)
+```
+
+> Windows PowerShell 은 줄 끝의 `\` 대신 `` ` `` (백틱)을 씁니다.
+>
+> **`port is already allocated` / `address already in use` 오류**: 이 PC 에 PostgreSQL 이 이미 설치돼 5432 를 쓰는 경우입니다.
+> `docker rm pdfbrief-db` 로 실패한 컨테이너를 지우고 `-p 127.0.0.1:5434:5432` 처럼 앞쪽 포트만 바꿔 다시 만든 뒤,
+> `.env` 의 `DATABASE_URL` 포트도 같은 번호(`…@127.0.0.1:5434/pdfbrief`)로 적으세요. 다른 설정은 그대로입니다.
+
+`backend/.env.example` 을 `backend/.env` 로 복사하고 `DATABASE_URL` 의 `<비밀번호>` 를 바꿉니다.
+테이블은 **백엔드가 처음 시작할 때 자동으로 만들어집니다** (`backend/schema.sql`, 이미 있으면 건너뜀).
+
+**이전 버전(SQLite)에서 쓰던 데이터가 있으면** 한 번 옮깁니다 (`backend/data/pdfbrief.db` → PostgreSQL, 문서 ID 유지, 여러 번 실행해도 안전):
+
+```bash
+cd backend && uv run python -m app.migrate_sqlite
 ```
 
 ### 모델 파일 받기 (약 6GB)
@@ -43,14 +73,14 @@ uv run python -m app.models_cli pull      # 없는 모델 다운로드 (Hugging 
 
 ### ChatGPT 를 쓰려면 (선택)
 
-`backend/.env.example` 을 `backend/.env` 로 복사하고 `OPENAI_API_KEY=` 에 키를 넣습니다. `.env` 는 git 에 올라가지 않습니다.
+`backend/.env` 의 `OPENAI_API_KEY=` 에 키를 넣습니다. `.env` 는 git 에 올라가지 않습니다.
 키가 없으면 화면의 ChatGPT 선택지가 비활성화됩니다.
 
 ---
 
 ## 2. 실행
 
-터미널 두 개를 엽니다.
+Docker Desktop 과 DB 컨테이너가 켜져 있어야 합니다 (`docker start pdfbrief-db`). 그다음 터미널 두 개를 엽니다.
 
 ```bash
 # 터미널 1 — 백엔드
@@ -107,14 +137,19 @@ $env:PDFBRIEF_FAKE_AI="1"; uv run uvicorn app.main:app --port 8000   # Windows P
 ## 5. 테스트
 
 ```bash
-cd backend && uv run pytest          # API 전 구간 (가짜 AI, 모델 불필요)
+cd backend && uv run pytest          # API 전 구간 (가짜 AI, 모델 불필요) — 테스트 DB 필요 ↓
 cd frontend && npm test              # 키워드 하이라이트·파일 검사 단위 테스트
 cd frontend && npm run e2e           # 화면 흐름 스모크 테스트 — 백엔드(가짜 AI)와 npm run dev 를 먼저 띄운 뒤, 설치된 Chrome 사용
 ```
 
+백엔드 테스트는 운영 DB 와 분리된 **테스트 전용 DB** 를 씁니다. `backend/.env` 에
+`PDFBRIEF_TEST_DATABASE_URL=postgresql://pdfbrief:<비밀번호>@127.0.0.1:5432/pdfbrief_test` 를 추가하세요.
+이름이 `_test` 로 끝나야 하며(테스트가 데이터를 모두 지우므로 운영 DB 보호), 설정이 없으면 DB 가 필요한 테스트는 이유를 표시하고 건너뜁니다.
+
 ## 6. 저장 위치 · 로그
 
-- 데이터: `backend/data/` (SQLite `pdfbrief.db` + 업로드 원본) — git 미포함
+- DB: Docker 볼륨 `pdfbrief-pgdata` (컨테이너를 지워도 남음) · 업로드 원본: `backend/data/uploads/` — 둘 다 git 미포함, 백업 시 함께 보관
+  - 백업: `docker exec pdfbrief-db pg_dump -U pdfbrief -Fc -f /tmp/pdfbrief.dump pdfbrief` → `docker cp pdfbrief-db:/tmp/pdfbrief.dump .`
 - 로그: `backend/logs/app.log` (요청·오류·AI 호출 시간, NFR-08) · 모델 서버 로그: `bench/.logs/`
 - 모델 파일: Hugging Face 캐시 (`~/.cache/huggingface/hub`, bench 와 공유)
 
@@ -122,7 +157,10 @@ cd frontend && npm run e2e           # 화면 흐름 스모크 테스트 — 백
 
 | 증상 | 해결 |
 |---|---|
-| 화면에 "서버에 연결할 수 없습니다" | 백엔드(터미널 1)가 켜져 있는지 확인 |
+| 화면에 "서버에 연결할 수 없습니다" | 백엔드(터미널 1)가 켜져 있는지, DB 컨테이너가 켜져 있는지(`docker start pdfbrief-db`) 확인 |
+| 백엔드가 시작하자마자 "PostgreSQL 에 연결할 수 없습니다" | Docker Desktop 실행 → `docker start pdfbrief-db` → `pg_isready` 확인 후 다시 시작. `DATABASE_URL 이 없습니다` 면 `backend/.env` 작성 |
+| `docker run` 때 "address already in use" (5432) | 이미 설치된 PostgreSQL 이 5432 사용 중 → 위 'DB 만들기'의 포트 변경 안내 |
+| "password authentication failed" / "database … does not exist" | `.env` 의 `DATABASE_URL` 계정·비밀번호·DB 이름이 `docker run` 때 값과 다름 |
 | "요약에 실패했습니다" | `backend/logs/app.log` 마지막 줄 확인. 모델 미설치면 `uv run python -m app.models_cli status` |
 | 첫 요약이 매우 느림 / 시간 초과 | 모델 로딩 시간. `backend/config.yaml` 의 `ai.timeout_s` 를 늘리거나, `ai.llamacpp.max_loaded` 를 2~3 으로 올려 모델 전환을 줄이기 (RAM 16GB 이상) |
 | 메모리 부족으로 모델이 안 뜸 | 더 작은 양자화 모델로 교체 (BENCH_GUIDE.md 4장) 또는 `ai.llamacpp.ctx` 를 4096 으로 |

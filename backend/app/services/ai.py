@@ -199,13 +199,15 @@ class FakeAI(AIService):
         return json.dumps(result, ensure_ascii=False), "fake-llm"
 
     def embed(self, texts):
-        """문자 2-gram 해시 벡터 — 겹치는 글자가 많을수록 유사."""
+        """문자 2-gram 해시 벡터 — 겹치는 글자가 많을수록 유사. 차원은 DB 컬럼(VECTOR(1024))과 같게."""
         out = []
         for t in texts:
-            v = [0.0] * 256
+            v = [0.0] * 1024
             s = re.sub(r"\s+", "", t)
             for i in range(len(s) - 1):
-                v[int(hashlib.md5(s[i:i + 2].encode()).hexdigest(), 16) % 256] += 1.0
+                v[int(hashlib.md5(s[i:i + 2].encode()).hexdigest(), 16) % 1024] += 1.0
+            if not any(v):
+                v[0] = 1.0                       # 빈 텍스트도 0벡터가 되지 않게 (코사인 거리 정의 불가)
             out.append(v)
         return out, "fake-embed"
 

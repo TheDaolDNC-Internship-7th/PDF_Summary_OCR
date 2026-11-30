@@ -72,12 +72,11 @@ def summarize_document(doc_id: int, request: Request, background: BackgroundTask
 def list_documents(q: str | None = None, page: int = Query(1, ge=1)):
     size = int(config.get().get("search", {}).get("page_size", 10))
     rows, total = db.list_documents(q, page, size)
-    items = []
-    for d in rows:
-        kws = db.get_keywords(d["id"])
-        items.append(ListItem(document_id=d["id"], file_name=d["file_name"], created_at=d["created_at"],
-                              page_count=d["page_count"], keywords=[k["word"] for k in kws],
-                              summarized=db.get_summary(d["id"]) is not None))
+    ids = [d["id"] for d in rows]
+    kws, done = db.keywords_for(ids), db.summarized_ids(ids)         # 문서마다 따로 조회하지 않고 한 번에
+    items = [ListItem(document_id=d["id"], file_name=d["file_name"], created_at=d["created_at"],
+                      page_count=d["page_count"], keywords=kws.get(d["id"], []), summarized=d["id"] in done)
+             for d in rows]
     return ListResponse(items=items, total=total, page=page, page_size=size)
 
 

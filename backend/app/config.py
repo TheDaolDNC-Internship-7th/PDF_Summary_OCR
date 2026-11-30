@@ -57,5 +57,13 @@ def with_patch(patch: dict) -> dict:
     return base
 
 
+def database_url(cfg: dict | None = None) -> str:
+    """접속 정보는 .env 의 DATABASE_URL (NFR-05). 테스트는 설정의 database.url 로 덮어쓴다."""
+    url = ((cfg or get()).get("database") or {}).get("url") or os.environ.get("DATABASE_URL")
+    if not url:
+        raise RuntimeError("DATABASE_URL 이 없습니다. backend/.env 에 DATABASE_URL=postgresql://... 를 적으세요 (README 참고)")
+    return url
+
+
 def openai_key() -> str | None:
     return os.environ.get("OPENAI_API_KEY") or None
