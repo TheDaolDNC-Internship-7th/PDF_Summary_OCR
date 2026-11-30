@@ -21,9 +21,11 @@ class AppError(Exception):
         return {"error": {"code": self.code, "msg_id": self.msg_id, "message": self.message, "detail": self.detail}}
 
 
+## HWP-MSG (다음 에이전트용 — 프론트 작업 시): 허용 형식에 HWP 가 들어갔으므로
+## frontend/src/messages.ts 의 MSG-01 문구도 "PDF·이미지·HWP" 로 맞춰야 한다. 이번 작업은 백엔드만.
 class InvalidFileType(AppError):
     status, code, msg_id = 415, "INVALID_FILE_TYPE", "MSG-01"
-    message = "PDF 또는 이미지 파일만 업로드할 수 있습니다."
+    message = "지원하지 않는 파일 형식입니다. PDF·이미지·HWP 파일만 업로드할 수 있습니다."
 
 
 class FileTooLarge(AppError):

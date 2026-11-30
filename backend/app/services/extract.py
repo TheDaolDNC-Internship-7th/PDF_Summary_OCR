@@ -2,6 +2,7 @@
 
 PDF: 페이지마다 텍스트 레이어를 먼저 읽고(FR-03), 글자가 거의 없는 스캔 페이지만 OCR(FR-04).
 이미지(PNG/JPEG/TIFF): 전부 OCR. 여러 장짜리 TIFF 는 장마다 한 페이지.
+HWP/HWPX: rhwp 로 PDF 변환 뒤 PDF 경로로 처리 (추출 결과는 변환본 기준).
 """
 from __future__ import annotations
 
@@ -9,6 +10,7 @@ import io
 import logging
 import re
 import time
+import zipfile
 from pathlib import Path
 
 import pymupdf
@@ -16,6 +18,7 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 
 from ..errors import AppError, ExtractFailed, FileTooLarge, InvalidFileType
 from .ai import AIService
+from .hwp import to_pdf
 
 log = logging.getLogger("pdfbrief.extract")
 
@@ -27,11 +30,22 @@ SIGNATURES = {
     ".jpeg": [b"\xff\xd8\xff"],
     ".tif": [b"II*\x00", b"MM\x00*"],
     ".tiff": [b"II*\x00", b"MM\x00*"],
+    ".hwp": [b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"],   # HWP 5.0 = OLE 복합 문서
+    ".hwpx": [b"PK\x03\x04"],                        # HWPX = ZIP (내부는 _is_hwpx 로 2차 확인)
 }
 
 
+def _is_hwpx(data: bytes) -> bool:
+    """ZIP 안에 HWPX 표시(mimetype + Contents/content.hpf)가 있는지 (실샘플 확인)."""
+    try:
+        names = zipfile.ZipFile(io.BytesIO(data)).namelist()
+    except zipfile.BadZipFile:
+        return False
+    return "mimetype" in names and any("content.hpf" in n for n in names)
+
+
 def validate(data: bytes, filename: str, cfg: dict) -> str:
-    """통과하면 'pdf' | 'image' 반환."""
+    """통과하면 'pdf' | 'image' | 'hwp' 반환."""
     up = cfg.get("upload", {})
     ext = Path(filename).suffix.lower()
     if ext not in up.get("allowed_exts", list(SIGNATURES)):
@@ -47,7 +61,9 @@ def validate(data: bytes, filename: str, cfg: dict) -> str:
     ok = any(data[:1024].find(s) >= 0 for s in sig) if ext == ".pdf" else any(head.startswith(s) for s in sig)
     if not ok:
         raise InvalidFileType(f"파일 내용이 {ext} 형식이 아님 (서명 불일치)")
-    return "pdf" if ext == ".pdf" else "image"
+    if ext == ".hwpx" and not _is_hwpx(data):
+        raise InvalidFileType("HWPX 표시(zip)가 아님 (내부 구조 불일치)")
+    return "pdf" if ext == ".pdf" else ("hwp" if ext in (".hwp", ".hwpx") else "image")
 
 
 # --------------------------------------------------------------- OCR 결과 정리
@@ -92,6 +108,10 @@ def extract(data: bytes, kind: str, ai: AIService, cfg: dict) -> tuple[list[dict
         return clean_ocr_text(text)
 
     try:
+        if kind == "hwp":
+            # HWP/HWPX → PDF 바이트로 바꾼 뒤 아래 PDF 경로로 처리. 원본 kind 는 호출자가 보관.
+            data, _manifest = to_pdf(data, ".hwpx" if data[:2] == b"PK" else ".hwp", cfg)
+            kind = "pdf"
         if kind == "pdf":
             try:
                 doc = pymupdf.open(stream=data, filetype="pdf")

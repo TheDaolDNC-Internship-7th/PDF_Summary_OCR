@@ -11,6 +11,11 @@ CREATE TABLE IF NOT EXISTS documents (
     file_name   VARCHAR(255) NOT NULL,
     stored_path TEXT         NOT NULL UNIQUE,                 -- data/uploads/{uuid}.{확장자}
     file_size   INTEGER      NOT NULL CHECK (file_size > 0),
+    -- ## HWP-SAVE (다음 에이전트용 — 저장 연결): HWP 업로드를 받으려면 CHECK 에 'hwp' 추가.
+    -- ## - 지금은 ('pdf','image') 만 허용이라 file_type='hwp' INSERT 가 CheckViolation 으로 실패한다.
+    -- ## - 할 일: CHECK 를 ('pdf','image','hwp') 로 + 기존 DB 에는 ALTER TABLE 로 제약 교체
+    -- ##   (CREATE TABLE IF NOT EXISTS 라 기존 테이블에 자동 반영 안 됨). 끝나면
+    -- ##   tests/test_hwp.py::test_upload_hwpx_saves_hwp_kind 의 xfail 표시를 지울 것 (XPASS 로 알려준다).
     file_type   VARCHAR(10)  NOT NULL CHECK (file_type IN ('pdf', 'image')),
     page_count  INTEGER      NOT NULL CHECK (page_count > 0),
     ocr_used    BOOLEAN      NOT NULL DEFAULT FALSE,

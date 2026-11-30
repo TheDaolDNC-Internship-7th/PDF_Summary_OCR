@@ -40,6 +40,12 @@ def upload(request: Request, file: UploadFile = File(...)):
     kind = extract.validate(data, name, cfg)
     pages, ocr_model, took = extract.extract(data, kind, _ai(request), cfg)
 
+    ## HWP-SAVE (다음 에이전트용 — 저장 연결): kind == "hwp" 이면 아래 저장을 확장해야 한다.
+    ## - 지금: 원본 .hwp/.hwpx 만 저장되고 file_type="hwp" 로 기록된다. 변환 PDF 는 extract() 안에서
+    ##   쓰고 버려지므로(services/hwp.py to_pdf), 미리보기용 변환본이 디스크에 남지 않는다.
+    ## - 할 일: 변환 PDF 바이트를 확보해 `<uuid>.pdf` 사이드카로 함께 저장. extract 가 변환본을
+    ##   돌려주도록 바꾸는 쪽이 변환 1회라 낫다 (여기서 to_pdf 를 한 번 더 호출하면 변환 2회).
+    ## - original() (/{id}/file) 의 ## HWP-SAVE 주석도 함께 볼 것.
     up_dir = config.resolve(cfg.get("storage", {}).get("data_dir", "data")) / "uploads"
     up_dir.mkdir(parents=True, exist_ok=True)
     stored = up_dir / f"{uuid.uuid4().hex}{Path(name).suffix.lower()}"
@@ -96,6 +102,10 @@ def detail(doc_id: int):
 
 @router.get("/{doc_id}/file", summary="원본 파일 (저장된 문서를 다시 열 때 미리보기용)")
 def original(doc_id: int):
+    ## HWP-SAVE (다음 에이전트용 — 저장 연결): file_type == "hwp" 이면 변환 PDF 사이드카를 반환해야 한다.
+    ## - 지금: 원본 .hwp/.hwpx 를 그대로 돌려준다. 브라우저는 HWP 를 표시하지 못한다.
+    ## - 할 일: upload() 의 ## HWP-SAVE 주석대로 저장한 `<uuid>.pdf` 가 있으면 media_type
+    ##   "application/pdf", 파일명 "<원본stem>.pdf" 로 반환. 사이드카 규격은 다음 에이전트가 정한다.
     d = _doc_or_404(doc_id)
     path = Path(d["stored_path"])
     if not path.exists():
