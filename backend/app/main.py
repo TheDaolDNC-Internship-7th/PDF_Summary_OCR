@@ -105,6 +105,7 @@ def create_app(cfg: dict | None = None, ai: ai_service.AIService | None = None) 
             "allowed_exts": c.get("upload", {}).get("allowed_exts", []),
             "ai_timeout_s": c.get("ai", {}).get("timeout_s", 600),
             "page_size": c.get("search", {}).get("page_size", 10),
+            "max_pages": c.get("extract", {}).get("max_pages", 300),
             "hwp": dict(zip(("available", "detail"), hwp_service.available(c))),   # HWP 변환기(rhwp) 준비 여부
             "ai": st,
         }

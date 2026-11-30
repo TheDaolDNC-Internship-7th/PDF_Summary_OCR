@@ -154,7 +154,7 @@ cd frontend && npm test              # 키워드 하이라이트·파일 검사 
 cd frontend && npm run e2e           # 화면 흐름 스모크 테스트 — 백엔드(가짜 AI)와 npm run dev 를 먼저 띄운 뒤, 설치된 Chrome 사용
 ```
 
-- 한글 파일 흐름까지 보려면 `HWP_SAMPLE=<.hwp 파일> npm run e2e` (백엔드에 rhwp 필요).
+- 한글 파일 흐름까지 보려면 `HWP_SAMPLE=<.hwp 파일> npm run e2e` (백엔드에 rhwp 필요). 긴 문서는 `LONG_PDF=<파일> LONG_PDF_PAGES=<쪽수>`.
 - 스모크 테스트는 백엔드가 **가짜 AI 모드가 아니면 실행을 거부**합니다 (실제 모델·운영 DB 보호).
 - **실제 모델로 확인**: `APP_URL=http://localhost:3000 node e2e/real_flow.mjs <파일>` — 파일 하나를 올려 요약·키워드까지 기다리고
   단계별 시간과 결과를 출력합니다. 문서가 DB 에 저장되므로 테스트 DB 로 띄운 백엔드에서 쓰는 것을 권장합니다.

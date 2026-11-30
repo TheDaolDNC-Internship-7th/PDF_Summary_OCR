@@ -17,7 +17,7 @@ from typing import NamedTuple
 import pymupdf
 from PIL import Image, ImageOps, UnidentifiedImageError
 
-from ..errors import AppError, ExtractFailed, FileTooLarge, InvalidFileType
+from ..errors import AppError, ExtractFailed, FileTooLarge, InvalidFileType, TooManyPages
 from .ai import AIService
 from .hwp import to_pdf
 
@@ -111,7 +111,7 @@ def extract(data: bytes, kind: str, ai: AIService, cfg: dict) -> Extracted:
     """페이지별 텍스트 추출. HWP 는 PDF 로 바꿔 같은 경로로 처리하고 변환본을 돌려준다."""
     ex = cfg.get("extract", {})
     min_chars = int(ex.get("min_text_chars", 20))
-    dpi, max_side, max_pages = int(ex.get("render_dpi", 150)), int(ex.get("max_side", 1600)), int(ex.get("max_pages", 50))
+    dpi, max_side, max_pages = int(ex.get("render_dpi", 150)), int(ex.get("max_side", 1600)), int(ex.get("max_pages", 300))
     t0 = time.perf_counter()
     pages: list[dict] = []
     ocr_model = None
@@ -135,9 +135,10 @@ def extract(data: bytes, kind: str, ai: AIService, cfg: dict) -> Extracted:
             with doc:
                 if doc.needs_pass:
                     raise ExtractFailed("암호가 걸린 PDF")
-                for i, page in enumerate(doc):
-                    if i >= max_pages:
-                        break
+                if doc.page_count > max_pages:                   # 일부만 처리하지 않는다 (HWP 는 변환본 쪽수 기준)
+                    raise TooManyPages(doc.page_count, max_pages)
+                for page in doc:
+                    i = page.number
                     text = page.get_text("text").strip()
                     if len(re.sub(r"\s", "", text)) >= min_chars:
                         pages.append({"page_no": i + 1, "text": text, "source": "text_layer"})
@@ -151,7 +152,9 @@ def extract(data: bytes, kind: str, ai: AIService, cfg: dict) -> Extracted:
             except (UnidentifiedImageError, OSError) as e:
                 raise ExtractFailed(f"이미지를 열 수 없음: {e}") from e
             n = getattr(im, "n_frames", 1)
-            for i in range(min(n, max_pages)):
+            if n > max_pages:
+                raise TooManyPages(n, max_pages)
+            for i in range(n):
                 im.seek(i)
                 pages.append({"page_no": i + 1, "text": run_ocr(_png(im.copy(), max_side)), "source": "ocr"})
     except AppError:

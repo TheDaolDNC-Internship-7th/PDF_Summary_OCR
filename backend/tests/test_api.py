@@ -203,3 +203,22 @@ def test_fake_summary_uses_document_not_prompt(client, digital_pdf):
     doc = upload(client, digital_pdf, "r.pdf").json()["document_id"]
     s = client.post(f"/api/documents/{doc}/summary", json={}).json()["summary"]
     assert "JSON" not in s["overview"] and "디지털화" in s["overview"] + json.dumps(s, ensure_ascii=False)
+
+
+def test_too_many_pages_is_rejected_not_truncated(make_client, digital_pdf):     # DF-02
+    with make_client(patch={"extract": {"max_pages": 1}}) as c:
+        r = upload(c, digital_pdf, "두쪽.pdf")
+        assert r.status_code == 413 and r.json()["error"]["code"] == "TOO_MANY_PAGES"
+        assert "2쪽" in r.json()["error"]["message"] and "1쪽 이하" in r.json()["error"]["message"]
+        assert c.get("/api/documents").json()["total"] == 0                     # 일부만 저장하지 않음
+        assert c.get("/api/config").json()["max_pages"] == 1
+
+
+def test_all_pages_extracted_under_limit(client):
+    import pymupdf
+    doc = pymupdf.open()
+    for i in range(77):
+        doc.new_page().insert_text((72, 72), f"page {i + 1} " + "text layer content long enough " * 2)
+    j = upload(client, doc.tobytes(), "77쪽.pdf").json()
+    assert j["page_count"] == 77
+    assert client.get(f"/api/documents/{j['document_id']}").json()["pages"][-1]["page_no"] == 77

@@ -143,11 +143,16 @@ export default function App() {
   }
 
   const previewFile = converted ?? file
+  // PDF 는 미리보기에서 쪽수를 알 수 있으므로 상한을 넘으면 올리기 전에 알린다 (HWP 는 변환 후 서버가 알림)
+  const maxPages = cfg?.max_pages ?? 300
+  const pageLimitError = file && !converted && preview.pages > maxPages
+    ? `문서가 너무 깁니다 (${preview.pages}쪽). ${maxPages}쪽 이하 문서만 처리할 수 있습니다.` : null
+  const shownFileError = fileError ?? pageLimitError
   const extractKind: ExtractKind = file && isHwp(file) ? 'hwp' : preview.needsOcr ? 'ocr' : 'text'
 
-  const canSubmit = !busy && (!!file || job.docId !== undefined) && !fileError && job.stage !== 'done'
+  const canSubmit = !busy && (!!file || job.docId !== undefined) && !shownFileError && job.stage !== 'done'
   const blockedReason = busy ? '처리 중입니다' : job.stage === 'done' ? "이미 요약했습니다. '새 문서 요약'으로 새로 시작하세요"
-    : !file && job.docId === undefined ? '파일을 먼저 선택하세요' : fileError ? '선택한 파일을 사용할 수 없습니다' : null
+    : !file && job.docId === undefined ? '파일을 먼저 선택하세요' : shownFileError ? '선택한 파일을 사용할 수 없습니다' : null
 
   return (
     <div className="app">
@@ -163,7 +168,7 @@ export default function App() {
       ) : (
         <>
           <UploadCard
-            file={file} fileError={fileError} accept={allowed} llm={llm} llmStates={cfg?.ai.llm ?? null}
+            file={file} fileError={shownFileError} accept={allowed} llm={llm} llmStates={cfg?.ai.llm ?? null}
             busy={busy} canSubmit={canSubmit} submitBlockedReason={blockedReason}
             onFile={chooseFile} onLlm={setLlm}
             // 업로드가 끝난 문서(목록에서 연 요약 전 문서, 요약 실패 후 모델을 바꾼 경우)는 요약(IF-02)만 다시

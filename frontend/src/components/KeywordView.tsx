@@ -1,11 +1,24 @@
 // SCR-04 키워드 분류 결과: 분류별 색 칩 · 범례 · 원문/요약문 하이라이트 · 칩 필터 · 번호 → 원문 위치 이동 (FR-05, FR-08)
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { DocumentDetail } from '../api/types'
 import { categoryColors, firstOccurrences } from '../lib/keywords'
 import { Highlighted } from './Highlighted'
 
 export function KeywordView({ doc }: { doc: DocumentDetail }) {
   const [selected, setSelected] = useState<number | null>(null)
+  // 키워드가 많거나 폭이 좁으면 두 줄까지만 보이고 '모두 보기'로 펼친다 (원문·요약문이 밀려 내려가지 않게)
+  const chipsRef = useRef<HTMLDivElement>(null)
+  const [chipsOpen, setChipsOpen] = useState(false)
+  const [chipsOverflow, setChipsOverflow] = useState(false)
+  useEffect(() => {
+    const el = chipsRef.current
+    if (!el) return
+    const measure = () => setChipsOverflow(el.scrollHeight > el.clientHeight + 2 || (chipsOpen && el.scrollHeight > 80))
+    const ro = new ResizeObserver(measure)
+    ro.observe(el)
+    measure()
+    return () => ro.disconnect()
+  }, [chipsOpen, doc.keywords])
   const original = useRef<HTMLDivElement>(null)
   const colors = useMemo(() => categoryColors(doc.keywords), [doc.keywords])
   const s = doc.summary!
@@ -41,7 +54,7 @@ export function KeywordView({ doc }: { doc: DocumentDetail }) {
   return (
     <div className="keywords">
       <div className="chip-bar">
-        <div className="chips">
+        <div className={`chips${chipsOpen ? ' open' : ''}`} ref={chipsRef}>
           {[...byCategory.entries()].map(([cat, idxs]) => idxs.map((i) => {
             const c = colors.get(cat)!
             const k = doc.keywords[i]
@@ -58,6 +71,11 @@ export function KeywordView({ doc }: { doc: DocumentDetail }) {
             )
           }))}
         </div>
+        {(chipsOverflow || chipsOpen) && (
+          <button type="button" className="chips-toggle" onClick={() => setChipsOpen(!chipsOpen)}>
+            {chipsOpen ? '접기 ▴' : `키워드 ${doc.keywords.length}개 모두 보기 ▾`}
+          </button>
+        )}
         <div className="legend">
           {[...colors.entries()].map(([cat, c]) => (
             <span key={cat}><i style={{ background: c.bg, borderColor: c.fg }} />{cat}</span>

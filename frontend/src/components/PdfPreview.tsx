@@ -1,15 +1,44 @@
 // SCR-01 구성 요소 7: PDF 미리보기 (썸네일 목록 + 큰 화면, 썸네일 클릭 시 해당 페이지) — FR-02
 // 오른쪽 위 +돋보기 → 확대 팝업 (ZoomModal). 칸 폭은 App 의 Splitter 로 조절.
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { PDFDocumentProxy } from 'pdfjs-dist'
 import { isHwp, isPdf, isPreviewableImage } from '../lib/files'
 import { loadPdf, renderPage } from '../lib/pdf'
 import { ZoomModal } from './ZoomModal'
 
 const THUMB_W = 72
-const MAX_THUMBS = 30
 const MAIN_W = 1400            // 큰 화면 렌더 폭 — Splitter 로 칸을 넓혀도 선명하게
 const noop = () => undefined   // 이미지(1쪽)는 페이지 이동 없음 — 렌더마다 새 함수가 생기지 않게 밖에 둔다
+
+/** 썸네일 한 장 — 목록에서 보일 때만 그린다 (쪽수가 많아도 모든 쪽을 보여주되 한꺼번에 렌더하지 않음) */
+function Thumb({ doc, pageNo, active, onClick, root }: {
+  doc: PDFDocumentProxy; pageNo: number; active: boolean; onClick: () => void; root: HTMLElement | null
+}) {
+  const ref = useRef<HTMLButtonElement>(null)
+  const [src, setSrc] = useState<string | null>(null)
+  useEffect(() => {
+    const el = ref.current
+    if (!el || src) return
+    let alive = true
+    const io = new IntersectionObserver((entries) => {
+      if (entries.some((e) => e.isIntersecting)) {
+        io.disconnect()
+        renderPage(doc, pageNo, THUMB_W * 2).then((u) => alive && setSrc(u)).catch(() => undefined)
+      }
+    }, { root, rootMargin: '300px 0px' })            // 화면에 들어오기 조금 전에 미리 그림
+    io.observe(el)
+    return () => { alive = false; io.disconnect() }
+  }, [doc, pageNo, root, src])
+  useEffect(() => {                                   // 큰 화면에서 쪽을 넘기면 목록도 따라감
+    if (active) ref.current?.scrollIntoView({ block: 'nearest' })
+  }, [active])
+  return (
+    <button ref={ref} className={`thumb${active ? ' active' : ''}`} onClick={onClick} title={`${pageNo}쪽`}>
+      {src ? <img src={src} alt={`${pageNo}쪽`} /> : <div className="thumb-ph" />}
+      <span>{pageNo}</span>
+    </button>
+  )
+}
 
 function ZoomButton({ onClick }: { onClick: () => void }) {
   return (
@@ -24,7 +53,7 @@ function ZoomButton({ onClick }: { onClick: () => void }) {
 
 export function PdfPreview({ file, onInfo }: { file: File | null; onInfo?: (i: { pages: number; needsOcr: boolean }) => void }) {
   const [doc, setDoc] = useState<PDFDocumentProxy | null>(null)
-  const [thumbs, setThumbs] = useState<string[]>([])
+  const [thumbsBox, setThumbsBox] = useState<HTMLDivElement | null>(null)
   const [current, setCurrent] = useState(1)
   const [big, setBig] = useState<string | null>(null)
   const [imgUrl, setImgUrl] = useState<string | null>(null)
@@ -49,15 +78,10 @@ export function PdfPreview({ file, onInfo }: { file: File | null; onInfo?: (i: {
       }
       return
     }
-    loadPdf(file).then(async (l) => {
+    loadPdf(file).then((l) => {
       if (!alive) return
       setDoc(l.doc)
       onInfo?.({ pages: l.pageCount, needsOcr: l.needsOcr })
-      const n = Math.min(l.pageCount, MAX_THUMBS)
-      for (let i = 1; i <= n && alive; i++) {
-        const t = await renderPage(l.doc, i, THUMB_W * 2)
-        if (alive) setThumbs((prev) => [...prev, t])
-      }
     }).catch(() => alive && setError('미리보기를 만들 수 없는 PDF 입니다.'))
     return () => { alive = false }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -100,12 +124,9 @@ export function PdfPreview({ file, onInfo }: { file: File | null; onInfo?: (i: {
 
   return (
     <div className="preview">
-      <div className="thumbs">
-        {thumbs.map((t, i) => (
-          <button key={i} className={`thumb${current === i + 1 ? ' active' : ''}`} onClick={() => setCurrent(i + 1)} title={`${i + 1}쪽`}>
-            <img src={t} alt={`${i + 1}쪽`} />
-            <span>{i + 1}</span>
-          </button>
+      <div className="thumbs" ref={setThumbsBox}>
+        {doc && Array.from({ length: doc.numPages }, (_, i) => (
+          <Thumb key={i} doc={doc} pageNo={i + 1} active={current === i + 1} onClick={() => setCurrent(i + 1)} root={thumbsBox} />
         ))}
       </div>
       <div className="preview-main">

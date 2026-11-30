@@ -151,6 +151,31 @@ try {
   check('번호 클릭 → 원문 위치 강조', (await page.locator('mark.flash').count()) === 1)
   await shot(page, '07-jump')
 
+  // 키워드 화면에서 확대 팝업 → 원문·요약문이 팝업 위로 겹치지 않아야 함 (팝업은 body 포털)
+  await page.locator('.zoom-btn').click()
+  await page.locator('.modal img').waitFor()
+  const paneBox = await page.locator('.pane-body').first().boundingBox()
+  const onTop = await page.evaluate(([x, y]) => !!document.elementFromPoint(x, y)?.closest('.modal-backdrop'),
+    [paneBox.x + paneBox.width / 2, paneBox.y + 40])
+  check('키워드 화면 + 확대 팝업: 원문이 팝업 위로 안 겹침', onTop)
+  await shot(page, '07b-zoom-over-keywords')
+  await page.keyboard.press('Escape')
+
+  // 결과 영역이 좁아지면: 원문·요약문 1열, 범례가 상자 안, 키워드 칩 두 줄로 접힘
+  const sp2 = await page.locator('.splitter').boundingBox()
+  await page.mouse.move(sp2.x + 8, sp2.y + 100)
+  await page.mouse.down()
+  await page.mouse.move(sp2.x + 8 + 600, sp2.y + 100, { steps: 8 })
+  await page.mouse.up()
+  const cols = await page.locator('.two-col').evaluate((el) => getComputedStyle(el).gridTemplateColumns.split(' ').length)
+  const resultBox = await page.locator('.result-card').boundingBox()
+  const legend = await page.locator('.legend').boundingBox()
+  check('좁은 폭: 원문·요약문 1열', cols === 1, `결과 영역 ${Math.round(resultBox.width)}px`)
+  check('좁은 폭: 범례가 결과 상자 안', legend.x + legend.width <= resultBox.x + resultBox.width + 1)
+  check('좁은 폭: 키워드 칩 두 줄 이하', (await page.locator('.chips').boundingBox()).height <= 66)
+  await shot(page, '07c-narrow-keywords')
+  await page.locator('.splitter').dblclick()
+
   // SCR-05 문서 목록
   await page.locator('.tabs').getByRole('button', { name: '문서 목록' }).click()
   await page.locator('.doc-table tbody tr').first().waitFor()
@@ -189,6 +214,23 @@ try {
   await page.getByText('개요', { exact: true }).waitFor()
   await page.getByRole('button', { name: '새 문서 요약' }).click()
   check('새 문서 요약 → 초기 상태', await page.getByText('선택된 파일 없음').isVisible())
+  // 긴 문서 (LONG_PDF 가 있을 때만): 썸네일 전 쪽, 원문 마지막 쪽까지 (DF-02)
+  if (process.env.LONG_PDF) {
+    await page.getByRole('button', { name: 'PDF 요약 도구' }).click()
+    await page.locator('input[type=file]').setInputFiles(process.env.LONG_PDF)
+    await page.locator('.thumb').first().waitFor()
+    const n = await page.locator('.thumb').count()
+    check('긴 문서: 썸네일이 모든 쪽', n === Number(process.env.LONG_PDF_PAGES ?? n), `${n}장`)
+    await page.locator('.thumb').last().scrollIntoViewIfNeeded()
+    await page.locator('.thumb').last().locator('img').waitFor({ timeout: 10000 })
+    check('긴 문서: 스크롤하면 마지막 썸네일도 그려짐', true)
+    await page.getByRole('button', { name: '요약하기' }).last().click()
+    await page.getByText('개요', { exact: true }).waitFor({ timeout: 120000 })
+    await page.locator('.result-tabs').getByRole('button', { name: '키워드' }).click()
+    const lastLabel = await page.locator('.page-label').last().innerText()
+    check('긴 문서: 원문이 마지막 쪽까지', lastLabel.startsWith(`p.${n}`), lastLabel)
+  }
+
   // 한글 문서 (HWP_SAMPLE 이 있을 때만 — 백엔드에 rhwp 또는 가짜 변환기 필요)
   if (process.env.HWP_SAMPLE) {
     await page.getByRole('button', { name: 'PDF 요약 도구' }).click()

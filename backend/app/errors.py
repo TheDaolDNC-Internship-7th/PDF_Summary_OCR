@@ -31,6 +31,15 @@ class FileTooLarge(AppError):
     message = "파일 크기는 20MB 이하여야 합니다."
 
 
+class TooManyPages(AppError):
+    """쪽수 상한 초과 — 일부만 처리해 결과가 빠지지 않도록 거절한다 (DF-02). 문구에 실제 쪽수를 넣으므로 msg_id 없음."""
+    status, code, msg_id = 413, "TOO_MANY_PAGES", None
+
+    def __init__(self, pages: int, limit: int):
+        super().__init__(f"{pages}쪽 > {limit}쪽",
+                         message=f"문서가 너무 깁니다 ({pages}쪽). {limit}쪽 이하 문서만 처리할 수 있습니다.")
+
+
 class ExtractFailed(AppError):
     status, code, msg_id = 422, "EXTRACT_FAILED", "MSG-03"
     message = "문서에서 텍스트를 읽지 못했습니다. 다른 파일로 시도해 주세요."

@@ -1,5 +1,6 @@
 // 미리보기 확대 팝업: 현재 페이지를 크게, 확대/축소 · 페이지 이동 · Esc/바깥 클릭으로 닫기
 import { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import type { PDFDocumentProxy } from 'pdfjs-dist'
 import { renderPage } from '../lib/pdf'
 
@@ -45,7 +46,9 @@ export function ZoomModal({ title, doc, imageUrl, page, onPage, onClose }: Props
     return () => { window.removeEventListener('keydown', onKey); document.body.style.overflow = prev }
   }, [page, pages, onPage, onClose])
 
-  return (
+  // body 에 바로 그린다: 미리보기 칸(position: sticky)의 쌓임 맥락 안에 있으면 z-index 와 상관없이
+  // 오른쪽 결과 영역(원문·요약문)이 팝업 위로 겹쳐 보인다
+  return createPortal(
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal" role="dialog" aria-modal="true" aria-label={`${title} 확대 보기`} onClick={(e) => e.stopPropagation()}>
         <div className="modal-bar">
@@ -71,6 +74,7 @@ export function ZoomModal({ title, doc, imageUrl, page, onPage, onClose }: Props
             : <div className="muted center">불러오는 중…</div>}
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   )
 }
