@@ -89,8 +89,12 @@ def _clean(d: dict) -> dict:
             "keywords": kws}
 
 
+_BR = re.compile(r"<br\s*/?\s*>", re.I)
+
+
 def _squash(t: str) -> str:
-    return re.sub(r"\s+", "", t).lower()
+    """공백·대소문자 무시용. 표 셀 줄바꿈 표시(<br>)도 공백으로 본다 ("평생<br>교육법" ↔ "평생교육법")."""
+    return re.sub(r"\s+", "", _BR.sub(" ", t)).lower()
 
 
 def find_pages(word: str, pages: list[dict]) -> list[int]:

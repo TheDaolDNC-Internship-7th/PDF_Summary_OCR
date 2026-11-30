@@ -14,6 +14,11 @@ def test_clean_ocr_text_unlimited_and_deepseek_formats():
     assert clean_ocr_text(raw) == "2026년 계획\n본문입니다.\n\n둘째 블록"
 
 
+def test_find_pages_sees_through_table_cell_breaks():
+    pages = [{"page_no": 1, "text": "|제목|\n|---|\n|평생<br>교육법|"}, {"page_no": 2, "text": "다른 내용"}]
+    assert find_pages("평생교육법", pages) == [1]
+
+
 def test_find_pages_ignores_space_and_case():
     assert find_pages("평생교육법", PAGES) == [1, 2]
     assert find_pages("없음", PAGES) == []
