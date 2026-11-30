@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { createElement } from 'react'
-import { parseExtractedText } from './extractedText'
+import { parseExtractedText, plainText } from './extractedText'
 import { ExtractedText } from '../components/ExtractedText'
 
 describe('추출 원문 표', () => {
@@ -34,5 +34,34 @@ describe('추출 원문 표', () => {
     expect(html).toContain('&lt;img')
     expect(html).not.toContain('<img')
     expect(html).not.toContain('&lt;br')
+  })
+
+  it('백엔드가 표 앞뒤에 둔 빈 줄은 걷어내고 본문 안의 빈 줄은 남긴다', () => {
+    expect(parseExtractedText('첫 줄\n둘째 줄\n\n|A|B|\n|---|---|\n|1|2|\n\n뒤 문단\n\n끝')).toEqual([
+      { type: 'text', text: '첫 줄\n둘째 줄' },
+      { type: 'table', rows: [['A', 'B'], ['1', '2']] },
+      { type: 'text', text: '뒤 문단\n\n끝' },
+    ])
+  })
+
+  it('백엔드가 이스케이프한 파이프와 빈 헤더 칸을 열 개수 그대로 해석한다', () => {
+    expect(parseExtractedText('|Name||\n|---|---|\n|a\\|b|1|')).toEqual([
+      { type: 'table', rows: [['Name', ''], ['a|b', '1']] },
+    ])
+    expect(plainText('|평생<br>교육법|a\\|b|')).toBe('|평생\n교육법|a|b|')
+  })
+
+  it('표 번호는 표만 세고, <br>로 나뉜 셀의 키워드도 첫 위치 ID를 받는다', () => {
+    const html = renderToStaticMarkup(createElement(ExtractedText, {
+      text: '앞\n\n|A|\n|---|\n|1|\n\n사이\n\n|B|\n|---|\n|평생<br>교육법|',
+      keywords: [{ word: '평생교육법', category: '주제', pages: [1] }],
+      firstId: (kw) => `orig-kw-${kw}`,
+      firsts: new Set([0]),
+    }))
+    expect(html).toContain('aria-label="원문 표 1"')
+    expect(html).toContain('aria-label="원문 표 2"')
+    expect(html).not.toContain('원문 표 3')
+    expect(html.match(/aria-label=/g)).toHaveLength(2)
+    expect(html.match(/id="orig-kw-0"/g)).toHaveLength(1)
   })
 })

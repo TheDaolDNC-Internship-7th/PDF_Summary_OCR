@@ -4,6 +4,7 @@ import type { DocumentDetail } from '../api/types'
 import { categoryColors, firstOccurrences } from '../lib/keywords'
 import { Highlighted } from './Highlighted'
 import { ExtractedText } from './ExtractedText'
+import { plainText } from '../lib/extractedText'
 
 export function KeywordView({ doc }: { doc: DocumentDetail }) {
   const [selected, setSelected] = useState<number | null>(null)
@@ -47,7 +48,7 @@ export function KeywordView({ doc }: { doc: DocumentDetail }) {
     <button className="kw-no" onClick={() => jump(kw)} title="원문의 해당 위치로 이동">{kw + 1}</button>
   )
   // 원문(페이지 순)과 요약문(개요 → 핵심 내용 → 결론 순)에서 각 키워드가 처음 나오는 조각
-  const origFirsts = useMemo(() => firstOccurrences(doc.pages.map((p) => p.text), doc.keywords), [doc])
+  const origFirsts = useMemo(() => firstOccurrences(doc.pages.map((p) => plainText(p.text)), doc.keywords), [doc])
   const sumTexts = [s.overview, ...s.key_points.flatMap((p) => [p.title, p.description]), s.conclusion]
   const sumFirsts = firstOccurrences(sumTexts, doc.keywords)
   const kp = (i: number, part: 0 | 1) => sumFirsts[1 + i * 2 + part]

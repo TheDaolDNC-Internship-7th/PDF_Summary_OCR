@@ -7,11 +7,21 @@ function cells(line: string): string[] | null {
   return value.slice(1, -1).split(/(?<!\\)\|/).map((cell) => cell.trim().replace(/\\\|/g, '|'))
 }
 
+const BR = /<br\s*\/?\s*>/gi
+
+/** 키워드 위치 계산용 원문: 셀 줄바꿈 표시(<br>)를 줄바꿈으로, 이스케이프한 \\| 를 | 로 (화면에 보이는 글자와 맞춘다) */
+export function plainText(text: string): string {
+  return text.replace(BR, '\n').replace(/\\\|/g, '|')
+}
+
 export function parseExtractedText(text: string): TextBlock[] {
   const lines = text.split('\n')
   const blocks: TextBlock[] = []
   let body: string[] = []
-  const flush = () => {
+  let afterTable = false
+  const flush = (beforeTable: boolean) => {
+    // 백엔드는 표 앞뒤에 빈 줄을 하나씩 둔다. 표 여백은 CSS 가 맡으므로 표에 붙은 빈 줄만 걷어낸다.
+    if (beforeTable) while (body.length && !body[body.length - 1].trim()) body.pop()
     if (body.length) blocks.push({ type: 'text', text: body.join('\n') })
     body = []
   }
@@ -19,10 +29,11 @@ export function parseExtractedText(text: string): TextBlock[] {
     const header = cells(lines[i])
     const divider = cells(lines[i + 1] ?? '')
     if (!header || !divider || header.length !== divider.length || !divider.every((c) => /^:?-{3,}:?$/.test(c))) {
-      body.push(lines[i])
+      if (!(afterTable && !body.length && !lines[i].trim())) body.push(lines[i])
       continue
     }
-    flush()
+    flush(true)
+    afterTable = true
     const rows = [header]
     i++
     while (i + 1 < lines.length) {
@@ -31,8 +42,8 @@ export function parseExtractedText(text: string): TextBlock[] {
       rows.push(row)
       i++
     }
-    blocks.push({ type: 'table', rows: rows.map((row) => row.map((cell) => cell.replace(/<br\s*\/?\s*>/gi, '\n'))) })
+    blocks.push({ type: 'table', rows: rows.map((row) => row.map((cell) => cell.replace(BR, '\n'))) })
   }
-  flush()
+  flush(false)
   return blocks
 }
