@@ -45,6 +45,45 @@ try {
   check('썸네일 클릭 → 페이지 이동', await page.getByText('2 / 2').isVisible())
   await shot(page, '02-selected')
 
+  // 미리보기 크기 조절 (Splitter): 오른쪽으로 끌면 커지고, 더블클릭하면 기본 폭
+  const card = page.locator('.preview-card')
+  const img = page.locator('.preview-main .preview-big')
+  const w0 = (await card.boundingBox()).width, i0 = (await img.boundingBox()).width
+  const sp = await page.locator('.splitter').boundingBox()
+  await page.mouse.move(sp.x + sp.width / 2, sp.y + sp.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(sp.x + sp.width / 2 + 300, sp.y + sp.height / 2, { steps: 8 })
+  await page.mouse.up()
+  const w1 = (await card.boundingBox()).width, i1 = (await img.boundingBox()).width
+  check('Splitter 오른쪽 드래그 → 미리보기 확대', w1 > w0 + 250 && i1 > i0 + 200, `칸 ${Math.round(w0)}→${Math.round(w1)}px, 페이지 ${Math.round(i0)}→${Math.round(i1)}px`)
+  await shot(page, '02b-splitter-wide')
+  await page.reload()
+  await input.setInputFiles(path.join(SAMPLES, 'ko_report.pdf'))
+  await page.locator('.preview-main .preview-big').waitFor()
+  check('새로고침 후에도 폭 유지', Math.abs((await card.boundingBox()).width - w1) < 4)
+  await page.locator('.splitter').dblclick()
+  check('더블클릭 → 기본 폭', Math.abs((await card.boundingBox()).width - 380) < 4)
+  await page.locator('.splitter').focus()
+  await page.keyboard.press('ArrowRight')
+  check('키보드 → 로 조절', Math.abs((await card.boundingBox()).width - 420) < 4)
+
+  // +돋보기 → 확대 팝업
+  await page.locator('.zoom-btn').click()
+  await page.locator('.modal img').waitFor()
+  check('돋보기 → 확대 팝업', await page.getByRole('dialog').isVisible())
+  const m0 = (await page.locator('.modal img').boundingBox()).width
+  await page.keyboard.press('+')
+  await page.waitForTimeout(100)
+  check('팝업 확대(+)', (await page.locator('.modal img').boundingBox()).width > m0 * 1.2)
+  const firstSrc = await page.locator('.modal img').getAttribute('src')
+  await page.getByTitle('다음 페이지 (→)').click()
+  await page.locator('.modal img').waitFor()
+  check('팝업 페이지 이동 (그림도 2쪽으로)', await page.locator('.modal-tools').getByText('2 / 2').isVisible()
+    && (await page.locator('.modal img').getAttribute('src')) !== firstSrc)
+  await shot(page, '02c-zoom-modal')
+  await page.keyboard.press('Escape')
+  check('Esc → 팝업 닫힘', (await page.getByRole('dialog').count()) === 0)
+
   // ChatGPT 선택 시 MSG-07 (가짜 모드에서는 선택 가능)
   const gpt = page.getByLabel('ChatGPT')
   if (await gpt.isEnabled()) {
@@ -128,7 +167,17 @@ try {
   await page.waitForTimeout(800)
   await shot(page, '10-reopened')
 
-  // 새 문서 요약 → 초기화
+  // 제목 클릭 → 홈 (문서 목록에서도, 결과 화면에서도 첫 화면으로)
+  await page.locator('.tabs').getByRole('button', { name: '문서 목록' }).click()
+  await page.locator('.doc-table').waitFor()
+  await page.getByRole('button', { name: 'PDF 요약 도구' }).click()
+  check('제목 클릭 → 홈(요약하기 첫 화면)', await page.getByText('선택된 파일 없음').isVisible()
+    && (await page.locator('.tabs button.active').innerText()) === '요약하기')
+
+  // 새 문서 요약 → 초기화 (저장된 결과를 다시 열어 확인)
+  await page.locator('.tabs').getByRole('button', { name: '문서 목록' }).click()
+  await page.locator('.doc-table tbody tr').first().click()
+  await page.getByText('개요', { exact: true }).waitFor()
   await page.getByRole('button', { name: '새 문서 요약' }).click()
   check('새 문서 요약 → 초기 상태', await page.getByText('선택된 파일 없음').isVisible())
 } catch (e) {

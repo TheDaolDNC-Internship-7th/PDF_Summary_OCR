@@ -1,6 +1,6 @@
 // 화면 흐름 (화면 정의서 2장): SCR-01 업로드 → SCR-02 처리 중 → 성공: SCR-03/04 결과 · 실패: 오류 → 다시 시도
 //                              SCR-05 문서 목록 → 저장된 결과 열기(다시 요약하지 않음)
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { ApiError, api, toApiError } from './api/client'
 import type { ClientConfig, DocumentDetail, LlmChoice } from './api/types'
 import { DocumentList } from './components/DocumentList'
@@ -8,10 +8,22 @@ import { Header, type Tab } from './components/Header'
 import { KeywordView } from './components/KeywordView'
 import { PdfPreview } from './components/PdfPreview'
 import { ErrorState, Processing, type Stage } from './components/Processing'
+import { Splitter } from './components/Splitter'
 import { SummaryView } from './components/SummaryView'
 import { UploadCard } from './components/UploadCard'
 import { DEFAULT_EXTS, checkFile } from './lib/files'
 import { MSG } from './messages'
+
+// 미리보기 칸 폭 (Splitter) — 브라우저에 저장해 새로고침해도 유지
+const PREVIEW_DEFAULT = 380
+const PREVIEW_MIN = 240
+const RESULT_MIN = 420            // 오른쪽 결과 영역 최소 폭
+const PREVIEW_KEY = 'pdfbrief.previewWidth'
+
+function savedPreviewWidth(): number {
+  const v = Number(localStorage.getItem(PREVIEW_KEY))
+  return Number.isFinite(v) && v >= PREVIEW_MIN ? v : PREVIEW_DEFAULT
+}
 
 type Job =
   | { stage: 'idle'; docId?: number }                                     // docId: 목록에서 연 '요약 전' 문서
@@ -31,6 +43,23 @@ export default function App() {
   const [result, setResult] = useState<DocumentDetail | null>(null)
   const [resultTab, setResultTab] = useState<'summary' | 'keywords'>('summary')
   const [toast, setToast] = useState<string | null>(null)
+  const [previewW, setPreviewW] = useState(savedPreviewWidth)
+  const [maxPreviewW, setMaxPreviewW] = useState(900)
+  const workspace = useRef<HTMLDivElement>(null)
+
+  // 창 크기에 따라 미리보기 최대 폭 = 작업 영역 - 결과 영역 최소 폭
+  useEffect(() => {
+    const el = workspace.current
+    if (!el) return
+    const ro = new ResizeObserver(() => setMaxPreviewW(Math.max(PREVIEW_MIN, el.clientWidth - RESULT_MIN - 16)))
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [tab])
+  const changePreviewW = (w: number) => {
+    setPreviewW(w)
+    localStorage.setItem(PREVIEW_KEY, String(w))
+  }
+  const shownPreviewW = Math.min(previewW, maxPreviewW)
 
   const loadConfig = useCallback(() => {
     api.config().then((c) => { setCfg(c); setCfgError(null) }).catch((e) => setCfgError(toApiError(e).message))
@@ -80,6 +109,12 @@ export default function App() {
     }
   }
 
+  /** 제목 클릭 → 홈(요약하기 첫 화면). 처리 중이면 진행 상태를 잃지 않게 탭만 이동 */
+  const goHome = () => {
+    setTab('upload')
+    if (!busy) reset()
+  }
+
   const reset = () => {
     setFile(null); setFileError(null); setResult(null); setJob({ stage: 'idle' }); setResultTab('summary')
   }
@@ -105,7 +140,8 @@ export default function App() {
 
   return (
     <div className="app">
-      <Header tab={tab} onTab={setTab} fakeMode={cfg?.ai.mode === 'fake'} />
+      <Header tab={tab} onTab={setTab} onHome={goHome} fakeMode={cfg?.ai.mode === 'fake'}
+        homeTitle={busy ? '처리 중에는 요약하기 화면으로 이동만 합니다' : '처음 화면으로'} />
       {cfgError && (
         <div className="banner err">{cfgError} <button className="btn sm" onClick={loadConfig}>다시 연결</button></div>
       )}
@@ -122,10 +158,11 @@ export default function App() {
             // 업로드가 끝난 문서(목록에서 연 요약 전 문서, 요약 실패 후 모델을 바꾼 경우)는 요약(IF-02)만 다시
             onSubmit={() => run(job.docId !== undefined && (job.stage === 'idle' || job.stage === 'error'))}
           />
-          <div className="workspace">
+          <div className="workspace" ref={workspace} style={{ gridTemplateColumns: `${shownPreviewW}px 16px minmax(0, 1fr)` }}>
             <aside className="card preview-card">
               <PdfPreview key={file ? `${file.name}:${file.size}:${file.lastModified}` : "none"} file={file} onInfo={setPreview} />
             </aside>
+            <Splitter width={shownPreviewW} min={PREVIEW_MIN} max={maxPreviewW} defaultWidth={PREVIEW_DEFAULT} onChange={changePreviewW} />
             <main className="card result-card">
               {job.stage === 'idle' && !result && (
                 <div className="placeholder">

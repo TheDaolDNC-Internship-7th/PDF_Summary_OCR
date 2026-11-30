@@ -1,11 +1,26 @@
 // SCR-01 구성 요소 7: PDF 미리보기 (썸네일 목록 + 큰 화면, 썸네일 클릭 시 해당 페이지) — FR-02
-import { useEffect, useState } from 'react'
+// 오른쪽 위 +돋보기 → 확대 팝업 (ZoomModal). 칸 폭은 App 의 Splitter 로 조절.
+import { useCallback, useEffect, useState } from 'react'
 import type { PDFDocumentProxy } from 'pdfjs-dist'
 import { isPdf, isPreviewableImage } from '../lib/files'
 import { loadPdf, renderPage } from '../lib/pdf'
+import { ZoomModal } from './ZoomModal'
 
 const THUMB_W = 72
 const MAX_THUMBS = 30
+const MAIN_W = 1400            // 큰 화면 렌더 폭 — Splitter 로 칸을 넓혀도 선명하게
+const noop = () => undefined   // 이미지(1쪽)는 페이지 이동 없음 — 렌더마다 새 함수가 생기지 않게 밖에 둔다
+
+function ZoomButton({ onClick }: { onClick: () => void }) {
+  return (
+    <button type="button" className="zoom-btn" onClick={onClick} title="크게 보기" aria-label="크게 보기">
+      <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+        <circle cx="10.5" cy="10.5" r="6.5" fill="none" stroke="currentColor" strokeWidth="2" />
+        <path d="M15.5 15.5 21 21M10.5 7.5v6M7.5 10.5h6" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+      </svg>
+    </button>
+  )
+}
 
 export function PdfPreview({ file, onInfo }: { file: File | null; onInfo?: (i: { pages: number; needsOcr: boolean }) => void }) {
   const [doc, setDoc] = useState<PDFDocumentProxy | null>(null)
@@ -14,6 +29,8 @@ export function PdfPreview({ file, onInfo }: { file: File | null; onInfo?: (i: {
   const [big, setBig] = useState<string | null>(null)
   const [imgUrl, setImgUrl] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [zoom, setZoom] = useState(false)
+  const closeZoom = useCallback(() => setZoom(false), [])
 
   // 파일을 읽는다 (파일이 바뀌면 부모가 key 를 바꿔 이 컴포넌트를 새로 만든다)
   useEffect(() => {
@@ -45,20 +62,27 @@ export function PdfPreview({ file, onInfo }: { file: File | null; onInfo?: (i: {
   // 큰 화면 페이지
   useEffect(() => {
     let alive = true
-    if (doc) renderPage(doc, current, 900).then((u) => alive && setBig(u)).catch(() => undefined)
+    if (doc) renderPage(doc, current, MAIN_W).then((u) => alive && setBig(u)).catch(() => undefined)
     return () => { alive = false }
   }, [doc, current])
 
   if (!file) return <div className="preview empty">PDF 미리보기</div>
   if (error) return <div className="preview empty">{error}</div>
+
   if (!isPdf(file)) {
     return (
       <div className="preview">
-        {imgUrl ? <img className="preview-big" src={imgUrl} alt={file.name} />
-          : <div className="preview empty">이 형식(TIFF)은 브라우저 미리보기를 지원하지 않습니다.</div>}
+        {imgUrl ? (
+          <div className="preview-main">
+            <ZoomButton onClick={() => setZoom(true)} />
+            <div className="preview-scroll"><img className="preview-big" src={imgUrl} alt={file.name} /></div>
+          </div>
+        ) : <div className="preview empty">이 형식(TIFF)은 브라우저 미리보기를 지원하지 않습니다.</div>}
+        {zoom && imgUrl && <ZoomModal title={file.name} doc={null} imageUrl={imgUrl} page={1} onPage={noop} onClose={closeZoom} />}
       </div>
     )
   }
+
   return (
     <div className="preview">
       <div className="thumbs">
@@ -70,7 +94,10 @@ export function PdfPreview({ file, onInfo }: { file: File | null; onInfo?: (i: {
         ))}
       </div>
       <div className="preview-main">
-        {big ? <img className="preview-big" src={big} alt={`${current}쪽`} /> : <div className="preview empty">불러오는 중…</div>}
+        {big && <ZoomButton onClick={() => setZoom(true)} />}
+        <div className="preview-scroll">
+          {big ? <img className="preview-big" src={big} alt={`${current}쪽`} /> : <div className="muted center">불러오는 중…</div>}
+        </div>
         {doc && (
           <div className="pager">
             <button className="btn sm" disabled={current <= 1} onClick={() => setCurrent((c) => c - 1)}>‹</button>
@@ -79,6 +106,7 @@ export function PdfPreview({ file, onInfo }: { file: File | null; onInfo?: (i: {
           </div>
         )}
       </div>
+      {zoom && doc && <ZoomModal title={file.name} doc={doc} imageUrl={null} page={current} onPage={setCurrent} onClose={closeZoom} />}
     </div>
   )
 }
