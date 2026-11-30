@@ -201,6 +201,21 @@ try {
   await page.waitForTimeout(800)
   await shot(page, '10-reopened')
 
+  // 오른쪽 가장자리 '‹ 모델' → 사용 중인 모델 목록, '›' 로 닫기
+  await page.getByRole('button', { name: '모델 목록 열기' }).click()
+  const panel = page.getByRole('complementary', { name: '현재 사용 중인 모델' })
+  await panel.waitFor()
+  check('모델 목록 패널 열기', (await panel.getByText('사용 중', { exact: true }).count()) >= 3
+    && await panel.getByText('OCR', { exact: true }).isVisible())
+  await page.waitForTimeout(300)                       // 슬라이드 애니메이션(0.18s) 뒤에 찍기
+  await shot(page, '09b-model-panel')
+  const tabBox = await page.getByRole('button', { name: '모델 목록 닫기' }).boundingBox()
+  const panelBox = await panel.boundingBox()
+  check('열린 뒤 같은 탭이 패널 왼쪽에 붙어 › 닫기', Math.abs(tabBox.x + tabBox.width - panelBox.x) <= 2
+    && (await page.getByRole('button', { name: '모델 목록 닫기' }).innerText()).includes('닫기'))
+  await page.getByRole('button', { name: '모델 목록 닫기' }).click()
+  check('모델 목록 패널 닫기', (await panel.count()) === 0 && await page.getByRole('button', { name: '모델 목록 열기' }).isVisible())
+
   // 제목 클릭 → 홈 (문서 목록에서도, 결과 화면에서도 첫 화면으로)
   await page.locator('.tabs').getByRole('button', { name: '문서 목록' }).click()
   await page.locator('.doc-table').waitFor()

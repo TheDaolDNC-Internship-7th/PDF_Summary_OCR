@@ -6,6 +6,7 @@ import type { ClientConfig, DocumentDetail, LlmChoice } from './api/types'
 import { DocumentList } from './components/DocumentList'
 import { Header, type Tab } from './components/Header'
 import { KeywordView } from './components/KeywordView'
+import { ModelPanel } from './components/ModelPanel'
 import { PdfPreview } from './components/PdfPreview'
 import { ErrorState, Processing, type ExtractKind, type Stage } from './components/Processing'
 import { Splitter } from './components/Splitter'
@@ -162,6 +163,7 @@ export default function App() {
         <div className="banner err">{cfgError} <button className="btn sm" onClick={loadConfig}>다시 연결</button></div>
       )}
       {toast && <div className="toast">{toast}</div>}
+      <ModelPanel cfg={cfg} onRefresh={loadConfig} />
 
       {tab === 'list' ? (
         <DocumentList onOpen={openSaved} />
