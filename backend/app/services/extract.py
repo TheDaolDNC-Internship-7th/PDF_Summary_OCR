@@ -11,6 +11,8 @@ import logging
 import re
 import time
 import zipfile
+from collections import Counter
+from html import unescape
 from pathlib import Path
 from typing import NamedTuple
 
@@ -107,6 +109,64 @@ def preview_path(stored_path: str | Path, file_type: str) -> Path:
     return p.with_suffix(".pdf") if file_type == "hwp" else p
 
 
+def extract_digital_page(page: pymupdf.Page, original: str) -> str:
+    """표를 Markdown으로 교체한다. 불완전한 변환은 페이지 단위로 원문 보존.
+
+    읽기 순서는 위→아래, 같은 높이는 왼쪽→오른쪽이다.
+    셀 줄바꿈은 to_markdown의 <br> 그대로 보존한다.
+    """
+    try:
+        tables = page.find_tables(strategy="lines_strict").tables
+        if not tables:
+            return original
+        regions, items = [], []
+        for table in tables:
+            markdown = table.to_markdown().strip()
+            if not markdown or table.row_count < 1 or table.col_count < 1:
+                raise ValueError("불완전한 표")
+            rect = pymupdf.Rect(table.bbox)
+            # 외부 헤더도 Markdown에 포함되므로 본문에서 함께 제외한다.
+            if table.header.external:
+                rect |= pymupdf.Rect(table.header.bbox)
+            if any(rect.intersects(other) for other in regions):
+                raise ValueError("표 영역 겹침")
+            regions.append(rect)
+            items.append((rect.y0, rect.x0, markdown))
+
+        removed = [[] for _ in tables]
+        for block in page.get_text("rawdict")["blocks"]:
+            for line in block.get("lines", []):
+                chars = []
+                def flush():
+                    if chars:
+                        text = "".join(c["c"] for c in chars).strip()
+                        if text:
+                            items.append((min(c["bbox"][1] for c in chars),
+                                          min(c["bbox"][0] for c in chars), text))
+                        chars.clear()
+                for span in line["spans"]:
+                    for char in span["chars"]:
+                        box = pymupdf.Rect(char["bbox"])
+                        center = (box.tl + box.br) / 2
+                        owner = next((i for i, rect in enumerate(regions) if center in rect), None)
+                        if owner is not None:
+                            flush()
+                            removed[owner].append(char["c"])
+                        else:
+                            chars.append(char)
+                flush()
+        # 표에서 제외한 글자가 Markdown에도 있는지 표별로 확인한다.
+        for item, chars in zip(items[:len(tables)], removed):
+            available = Counter(re.sub(r"\s", "", unescape(item[2])))
+            required = Counter(re.sub(r"\s", "", "".join(chars)))
+            if required - available:
+                raise ValueError("표 변환 중 글자 누락")
+        return "\n\n".join(item[2] for item in sorted(items, key=lambda item: (item[0], item[1])))
+    except Exception:
+        log.warning("표 추출 실패: 기존 텍스트 보존 (page=%s)", page.number + 1, exc_info=True)
+        return original
+
+
 def extract(data: bytes, kind: str, ai: AIService, cfg: dict) -> Extracted:
     """페이지별 텍스트 추출. HWP 는 PDF 로 바꿔 같은 경로로 처리하고 변환본을 돌려준다."""
     ex = cfg.get("extract", {})
@@ -141,6 +201,7 @@ def extract(data: bytes, kind: str, ai: AIService, cfg: dict) -> Extracted:
                     i = page.number
                     text = page.get_text("text").strip()
                     if len(re.sub(r"\s", "", text)) >= min_chars:
+                        text = extract_digital_page(page, text)
                         pages.append({"page_no": i + 1, "text": text, "source": "text_layer"})
                         continue
                     pix = page.get_pixmap(dpi=dpi)
