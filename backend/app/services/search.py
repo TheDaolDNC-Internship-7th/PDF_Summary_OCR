@@ -15,6 +15,8 @@ from .. import db
 from ..errors import AIFailed, NotFound
 from .ai import AIService
 
+from model_bench.text_blocks import strip_block_markers
+
 log = logging.getLogger("pdfbrief.search")
 
 
@@ -23,7 +25,7 @@ def chunk_pages(pages: list[dict], size: int) -> list[dict]:
     out = []
     for p in pages:
         buf = ""
-        for para in [x.strip() for x in p["text"].split("\n") if x.strip()]:
+        for para in [x.strip() for x in strip_block_markers(p["text"]).split("\n") if x.strip()]:   # [종류] 표시는 색인 제외
             if buf and len(buf) + len(para) > size:
                 out.append({"page_no": p["page_no"], "text": buf})
                 buf = ""

@@ -46,11 +46,13 @@
 - 실행 환경: 요구사항 정의서 NFR-03 **Windows 10, GPU 없음(CPU 추론), RAM 16GB** (팀 장비: GTX 1060 3GB ~ M1 Pro 16GB)
 - AI 호출 제한 시간 + 재시도(NFR-02), 업로드 확장자+파일 서명 검증(NFR-06), 파일 로그(NFR-08), 모델명 설정 파일(NFR-10)
 - 처리 시간 목표(NFR-01)는 Pilot 실측 후 확정
+- HTTPS 는 선택 (2026-12-01 팀 요청): 환경변수로 켜며 기본은 http. 인증서·개인키는 저장소에 두지 않는다 (ARCHITECTURE D18)
 
 ## 모델 구성 (선정 진행 중 — `docs/DEV_PLAN.md` Phase 1)
 | 역할 | 1차 후보 |
 |---|---|
 | OCR | Unlimited-OCR-2 (Q6_K) |
+| 그림 읽기 | Surya 2.5 (Q8_0) — OCR 이 비운 그래프·표 조각 (2026-12-01 팀 결정, 가중치 라이선스 확인 필요) |
 | 임베딩 | bge-m3 — 유사 문서 검색(FR-14)에 사용 |
 | 요약 LLM | Gemma 4 E2B-it (UD-Q4_K_XL) |
 

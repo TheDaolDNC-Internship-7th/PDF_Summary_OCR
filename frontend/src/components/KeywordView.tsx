@@ -1,7 +1,9 @@
 // SCR-04 키워드 분류 결과: 분류별 색 칩 · 범례 · 원문/요약문 하이라이트 · 칩 필터 · 번호 → 원문 위치 이동 (FR-05, FR-08)
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { DocumentDetail } from '../api/types'
+import { blockLabel } from '../lib/blocks'
 import { categoryColors, firstOccurrences } from '../lib/keywords'
+import { splitTableSegments, type MdSeg } from '../lib/markdown'
 import { Highlighted } from './Highlighted'
 
 export function KeywordView({ doc }: { doc: DocumentDetail }) {
@@ -46,7 +48,31 @@ export function KeywordView({ doc }: { doc: DocumentDetail }) {
     <button className="kw-no" onClick={() => jump(kw)} title="원문의 해당 위치로 이동">{kw + 1}</button>
   )
   // 원문(페이지 순)과 요약문(개요 → 핵심 내용 → 결론 순)에서 각 키워드가 처음 나오는 조각
-  const origFirsts = useMemo(() => firstOccurrences(doc.pages.map((p) => p.text), doc.keywords), [doc])
+  // 원문 표시 단위: 쪽 → 블록(제목·본문·표·그림) → 글 조각·표 칸. 키워드 첫 위치는 이 표시 순서대로 계산한다
+  // (블록이 없는 쪽 = 빈 쪽·v0.13 이전 문서는 쪽 텍스트 한 덩어리)
+  type Cell = { text: string; firsts: Set<number> }
+  type SegView = { kind: 'text'; text: string; firsts: Set<number> } | { kind: 'table'; head: Cell[]; rows: Cell[][] }
+  const orig = useMemo((): { type: string; rescued: boolean; segs: SegView[] }[][] => {
+    const pages = doc.pages.map((p) => {
+      const blocks = p.blocks?.length ? p.blocks : [{ type: '', text: p.text, bbox: null, rescued: false }]
+      return blocks.map((b) => ({ type: b.type, rescued: b.rescued === true, segs: b.text ? splitTableSegments(b.text) : [] as MdSeg[] }))
+    })
+    const units: string[] = []
+    for (const pg of pages) for (const b of pg) for (const sg of b.segs) {
+      if (sg.kind === 'text') units.push(sg.text)
+      else units.push(...sg.head, ...sg.rows.flat())
+    }
+    const all = firstOccurrences(units, doc.keywords)
+    let k = 0
+    const take = (): Set<number> => all[k++]
+    return pages.map((pg) => pg.map((b) => ({
+      type: b.type,
+      rescued: b.rescued,
+      segs: b.segs.map((sg): SegView => sg.kind === 'text'
+        ? { ...sg, firsts: take() }
+        : { ...sg, head: sg.head.map((text) => ({ text, firsts: take() })), rows: sg.rows.map((r) => r.map((text) => ({ text, firsts: take() }))) }),
+    })))
+  }, [doc])
   const sumTexts = [s.overview, ...s.key_points.flatMap((p) => [p.title, p.description]), s.conclusion]
   const sumFirsts = firstOccurrences(sumTexts, doc.keywords)
   const kp = (i: number, part: 0 | 1) => sumFirsts[1 + i * 2 + part]
@@ -90,10 +116,30 @@ export function KeywordView({ doc }: { doc: DocumentDetail }) {
             {doc.pages.map((p, pi) => (
               <section key={p.page_no} id={`orig-page-${p.page_no}`} className={`page-text${flash?.page === p.page_no ? ' flash' : ''}`}>
                 <div className="page-label">p.{p.page_no}{p.source === 'ocr' && <span className="badge">OCR</span>}</div>
-                <div className="pre">
-                  <Highlighted text={p.text} keywords={doc.keywords} colors={colors} selected={selected}
-                    firstId={(kw) => `orig-kw-${kw}`} firsts={origFirsts[pi]} flash={flash?.page === null ? flash.kw : null} />
-                </div>
+                {orig[pi].map((b, bi) => (
+                  <div key={bi} className={b.type ? `ocr-block ocr-${b.type.toLowerCase()}` : 'pre'}>
+                    {b.type && <span className="badge block-type">{blockLabel(b.type)}</span>}
+                    {b.rescued && <span className="badge rescued" title="그림 읽기 모델(Surya)이 그래프·표에서 읽은 내용 — 수치는 원본과 확인하세요">그림 판독</span>}
+                    {b.segs.length === 0 && b.type ? (
+                      <span className="muted small">(글자를 읽지 못한 {blockLabel(b.type)} 영역)</span>
+                    ) : b.segs.map((sg, si) => {
+                      const hl = (text: string, firsts: Set<number>, key: string | number) => (
+                        <Highlighted key={key} text={text} keywords={doc.keywords} colors={colors} selected={selected}
+                          firstId={(kw) => `orig-kw-${kw}`} firsts={firsts} flash={flash?.page === null ? flash.kw : null} />
+                      )
+                      return sg.kind === 'text' ? hl(sg.text, sg.firsts, si) : (
+                        <div key={si} className="md-table-wrap">
+                          <table className="md-table">
+                            <thead><tr>{sg.head.map((c, ci) => <th key={ci}>{hl(c.text, c.firsts, ci)}</th>)}</tr></thead>
+                            <tbody>{sg.rows.map((r, ri) => (
+                              <tr key={ri}>{r.map((c, ci) => <td key={ci}>{hl(c.text, c.firsts, ci)}</td>)}</tr>
+                            ))}</tbody>
+                          </table>
+                        </div>
+                      )
+                    })}
+                  </div>
+                ))}
               </section>
             ))}
           </div>

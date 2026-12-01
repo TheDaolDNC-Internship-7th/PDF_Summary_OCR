@@ -6,6 +6,11 @@ server:
   host: 127.0.0.1
   port: 8000
   cors_origins: ["http://localhost:3000", "http://127.0.0.1:3000"]
+  # HTTPS (기본 끔 — 끄면 예전과 똑같이 http). 환경변수 HTTPS_ENABLED / SSL_CERTFILE / SSL_KEYFILE 이 있으면 그쪽이 우선.
+  # 켜면 `uv run python -m app` 으로 실행. 인증서·개인키가 없으면 시작하지 않는다. 발급 절차: README '2. 실행 > HTTPS'
+  https: false
+  certfile: ""               # 인증서 PEM (상대 경로는 backend/ 기준, 예: certs/localhost.pem)
+  keyfile: ""                # 개인키 PEM — 저장소에 절대 커밋하지 않는다 (.gitignore: *.pem, certs/)
 
 # DB(PostgreSQL 16 + pgvector) 접속 정보는 비밀번호가 들어가므로 여기가 아니라 backend/.env 의 DATABASE_URL 에 둔다.
 
@@ -29,10 +34,12 @@ extract:
     repeat_pages: 3          # 이만큼 이상 쪽에 나오는 같은 이미지는 머리말·로고로 보고 제외
     covered_chars: 20        # 이미지 위에 이미 글자(텍스트 레이어)가 이만큼 있으면 제외
     max_regions_per_page: 8
-  figure_fill:               # OCR 결과에서 내용이 빈 그림 블록을 잘라 ai.figure 모델로 읽어 채움
+  figure_fill:               # OCR 결과에서 내용이 빈 그림 블록을 잘라 ai.figure(Surya) 로 한 번씩 읽어 채움
     enabled: true
     min_area_ratio: 0.03     # 쪽의 3% 미만 그림 블록(로고·삽화)은 제외
     max_per_page: 8
+    crop_dpi: 300            # PDF 그림 조각 해상도 (긴 변은 max_side 이하)
+    crop_pad: 0.02           # 조각 둘레 여백 (쪽 크기 대비) — 가장자리 글자가 잘리지 않게
     uncovered_ink_ratio: 0.25  # OCR 블록 밖에 남은 잉크(흰 배경 아닌 부분)가 이 비율 이상이면 쪽 전체를 그림 읽기로 한 번 더 (모델이 그래프를 건너뛴 경우)
   max_pages: 300             # 문서당 최대 쪽수. 넘으면 일부만 처리하지 않고 업로드를 거절한다 (DF-02: 예전엔 50쪽 초과분을 알림 없이 버림)
 
@@ -72,18 +79,17 @@ ai:
       options: {temperature: 0, max_tokens: 4096}
 
   # 그림 읽기: Unlimited-OCR-2 는 그래프·도표·인포그래픽을 '그림 블록(좌표)'로만 표시하고 안쪽 글자를 읽지 않는다
-  # (2026-11-30 원본 출력 확인). 내용이 빈 그림 블록과 '그림 속 글자도 읽기' 영역은 이 비전 모델로 읽는다.
+  # (2026-11-30 원본 출력 확인). 내용이 빈 그림 블록과 '그림 속 글자도 읽기' 영역을 잘라 이 모델로 한 번씩 읽는다.
+  # Surya 2.5 (Datalab, v0.14 팀 결정): 조각 판독 전용 VLM. 표·차트 값을 <table> 로 돌려준다.
+  # 라이선스: 코드 Apache-2.0, 가중치는 수정 OpenRAIL-M (매출·투자 500만 달러 미만 무료) — 배포 전 확인 (ARCHITECTURE D17)
   figure:
-    name: gemma-4-e2b:UD-Q4_K_XL (vision)
-    gguf: hf://unsloth/gemma-4-E2B-it-GGUF/gemma-4-E2B-it-UD-Q4_K_XL.gguf
-    mmproj: hf://unsloth/gemma-4-E2B-it-GGUF/mmproj-F16.gguf
-    think: false
-    prompt: |
-      이 이미지(그래프·도표·인포그래픽)에 보이는 모든 글자와 숫자를 빠짐없이 옮겨 적어라.
-      제목, 범례, 축 이름, 항목 이름과 그 값을 짝지어 적고, 설명은 덧붙이지 마라.
-      막대·선 그래프는 항목마다 '항목: 범례 값, 범례 값' 한 줄로 적는다.
-      이미지에 글자나 숫자가 없으면(사진·그림만 있으면) 다른 말 없이 '없음' 한 단어만 출력하라.
-    options: {temperature: 0, max_tokens: 2048}
+    name: surya-2.5:Q8_0
+    gguf: hf://datalab-to/surya-ocr-2.5-gguf/surya-2.5-Q8_0.gguf
+    mmproj: hf://datalab-to/surya-ocr-2.5-gguf/surya-2.5-mmproj.gguf
+    args: ["--special"]      # 레이아웃 특수 토큰(<|Table|> 등) 출력에 필요
+    prompt: ""               # 이미지만 전송
+    system: "이미지에서 확실하게 읽히는 글자만 옮겨 적어라. 흐릿하거나 잘리거나 작은 글자는 만들지 말고 건너뛰어라. 없는 값을 지어내지 마라."
+    options: {temperature: 0, max_tokens: 4096}
 
   # 요약·키워드 LLM (FR-07: local / openai 중 선택)
   llm:

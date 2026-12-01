@@ -1,11 +1,14 @@
 """PDF Brief AI 백엔드 진입점.
 
-실행: cd backend && uv run uvicorn app.main:app --port 8000
-      가짜 AI(모델 없이): PDFBRIEF_FAKE_AI=1 uv run uvicorn app.main:app --port 8000
+실행: cd backend && uv run python -m app            (config.yaml server 의 주소·포트, HTTPS 설정 반영)
+      또는 uv run uvicorn app.main:app --port 8000  (http 전용 — 예전 방식, HTTPS_ENABLED=1 이면 시작을 거부)
+      가짜 AI(모델 없이): PDFBRIEF_FAKE_AI=1 uv run python -m app
 """
 from __future__ import annotations
 
 import logging
+import os
+import sys
 import time
 from contextlib import asynccontextmanager
 from logging.handlers import RotatingFileHandler
@@ -43,6 +46,22 @@ def setup_logging(cfg: dict) -> None:
     root.setLevel(logging.INFO)
 
 
+TLS_ACTIVE_ENV = "PDFBRIEF_TLS_ACTIVE"         # python -m app 이 TLS 로 띄웠다는 표시 (uvicorn 직접 실행과 구분)
+
+
+def check_tls(cfg: dict) -> None:
+    """HTTPS 가 켜져 있는데 인증서·개인키가 없거나, TLS 없이 실행됐으면 이유를 로그에 남기고 시작을 막는다.
+    꺼져 있으면(기본) 아무것도 하지 않는다 — 예전과 똑같이 http."""
+    t = config.tls(cfg)
+    why = t.problem()
+    if why is None and t.enabled and os.environ.get(TLS_ACTIVE_ENV) != "1" and "--ssl-certfile" not in sys.argv:
+        why = ("HTTPS 가 켜져 있지만 TLS 없이 실행되었습니다 — `uv run python -m app` 으로 실행하세요 "
+               "(uvicorn 을 직접 쓰면 --ssl-certfile/--ssl-keyfile 필요)")
+    if why:
+        log.error("시작 중단: %s", why)
+        raise RuntimeError(why)
+
+
 def create_app(cfg: dict | None = None, ai: ai_service.AIService | None = None) -> FastAPI:
     if cfg is not None:
         config.set_active(cfg)
@@ -51,6 +70,7 @@ def create_app(cfg: dict | None = None, ai: ai_service.AIService | None = None) 
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        check_tls(cfg)                                 # HTTPS 설정이 잘못됐으면 시작하지 않음 (DB 실패와 같은 방식)
         db.init(config.database_url(cfg))              # PostgreSQL 접속 + 스키마 적용 (실패하면 시작하지 않음)
         app.state.ai = ai or ai_service.create(cfg)
         log.info("started ai_mode=%s db=postgresql", app.state.ai.mode)

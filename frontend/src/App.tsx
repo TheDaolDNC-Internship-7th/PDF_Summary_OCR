@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ApiError, api, toApiError } from './api/client'
 import type { ClientConfig, DocumentDetail, LlmChoice } from './api/types'
+import type { ExtractProgress } from './lib/progress'
 import { DocumentList } from './components/DocumentList'
 import { Header, type Tab } from './components/Header'
 import { KeywordView } from './components/KeywordView'
@@ -28,7 +29,7 @@ function savedPreviewWidth(): number {
 
 type Job =
   | { stage: 'idle'; docId?: number }                                     // docId: 목록에서 연 '요약 전' 문서
-  | { stage: Stage; docId?: number; uploadPct: number; startedAt: number }
+  | { stage: Stage; docId?: number; uploadPct: number; startedAt: number; progress?: ExtractProgress }
   | { stage: 'error'; docId?: number; error: ApiError }
   | { stage: 'done'; docId: number }
 
@@ -98,6 +99,8 @@ export default function App() {
           timeoutMs: (timeoutS * Math.max(1, preview.pages) + 60) * 1000,
           onProgress: (pct) => setJob((j) => (j.stage === 'uploading' ? { ...j, uploadPct: pct } : j)),
           onUploaded: () => setJob((j) => (j.stage === 'uploading' ? { ...j, stage: 'extracting' } : j)),
+          onExtractProgress: (p) => setJob((j) => (j.stage === 'uploading' || j.stage === 'extracting'
+            ? { ...j, stage: 'extracting', progress: p } : j)),
         })
         docId = up.document_id
         if (isHwp(file)) {                                   // 변환 PDF 로 미리보기 교체 (실패해도 요약은 계속)
@@ -182,7 +185,8 @@ export default function App() {
           <div className="workspace" ref={workspace} style={{ gridTemplateColumns: `${shownPreviewW}px 16px minmax(0, 1fr)` }}>
             <aside className="card preview-card">
               <PdfPreview key={previewFile ? `${previewFile.name}:${previewFile.size}:${previewFile.lastModified}` : 'none'}
-                file={previewFile} onInfo={converted ? undefined : setPreview} />
+                file={previewFile} onInfo={converted ? undefined : setPreview}
+                overlayPages={result && previewFile && (previewFile.name === result.file_name || previewFile === converted) ? result.pages : null} />
             </aside>
             <Splitter width={shownPreviewW} min={PREVIEW_MIN} max={maxPreviewW} defaultWidth={PREVIEW_DEFAULT} onChange={changePreviewW} />
             <main className="card result-card">
@@ -194,7 +198,7 @@ export default function App() {
               )}
               {(job.stage === 'uploading' || job.stage === 'extracting' || job.stage === 'summarizing') && (
                 <Processing stage={job.stage} uploadPct={job.uploadPct} extractKind={extractKind} startedAt={job.startedAt}
-                  imageOcr={imageOcr} />
+                  imageOcr={imageOcr} progress={job.progress} />
               )}
               {job.stage === 'error' && <ErrorState error={job.error} onRetry={() => run(job.docId !== undefined)} />}
               {job.stage === 'done' && result && (

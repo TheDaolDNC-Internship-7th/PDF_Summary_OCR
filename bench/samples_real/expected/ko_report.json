@@ -1,0 +1,17 @@
+{
+  "doc": "../samples/ko_report.pdf",
+  "kind": "pdf",
+  "pages": 2,
+  "took_max_s": 300,
+  "gt_file": "../../samples/ko_report.pdf.gt.txt",
+  "max_cer": 0.03,
+  "ordered_pairs": [
+    [
+      "추진배경",
+      "추진목표"
+    ]
+  ],
+  "min_blocks": {
+    "title": 4
+  }
+}

@@ -15,6 +15,8 @@ import time
 from ..errors import AIFailed
 from .ai import AIService
 
+from model_bench.text_blocks import strip_block_markers
+
 log = logging.getLogger("pdfbrief.summary")
 
 SYSTEM = ("당신은 한국어 문서를 꼼꼼히 분석해 핵심을 정리하는 분석가입니다. "
@@ -55,6 +57,8 @@ FINAL_PROMPT = """아래 [문서]를 처음부터 끝까지 꼼꼼히 분석하�
 - conclusion: 분석에서 드러난 시사점·결론 2~3문장 (문서의 근거로 뒷받침되는 내용만)
 - keywords: 문서의 핵심 키워드 {n_kw}개. word 는 문서에 실제로 나오는 표현 그대로(조사 제외),
   category 는 키워드를 묶는 주제 분류명(2~4종류, 예: 법령·제도, 대상, 지원 방법)
+- 문서의 '[제목]'·'[표]'·'[그림]' 같은 [종류] 표시는 문서 구조 표시이다. 구조를 이해하는 데만 쓰고 키워드로 뽑지 마라.
+  '| 항목 | 값 |' 형태의 줄은 표이므로 행과 열을 짝지어 읽는다
 
 [문서]
 {text}
@@ -81,9 +85,12 @@ def _parse(raw: str) -> dict:
         raise
 
 
+_INLINE_MARKER = re.compile(r"\[(제목|본문|표|그림|차트|수식|목록|그림 설명|머리글|바닥글)\]\s?")
+
+
 def _clean(d: dict) -> dict:
-    def s(x):
-        return re.sub(r"\s+", " ", str(x or "")).strip()
+    def s(x):                                    # 원문의 [종류] 표시를 LLM 이 따라 써도 요약에는 남기지 않는다
+        return re.sub(r"\s+", " ", _INLINE_MARKER.sub("", str(x or ""))).strip()
     points = [{"title": s(p.get("title")), "description": s(p.get("description"))}
               for p in d.get("key_points") or [] if isinstance(p, dict) and (p.get("title") or p.get("description"))]
     seen, kws = set(), []
@@ -105,9 +112,9 @@ def _squash(t: str) -> str:
 
 
 def find_pages(word: str, pages: list[dict]) -> list[int]:
-    """키워드가 나오는 페이지 번호 (공백·대소문자 무시)."""
+    """키워드가 나오는 페이지 번호 (공백·대소문자 무시, [종류] 표시는 제외)."""
     w = _squash(word)
-    return [p["page_no"] for p in pages if w and w in _squash(p["text"])]
+    return [p["page_no"] for p in pages if w and w in _squash(strip_block_markers(p["text"]))]
 
 
 def split_chunks(pages: list[dict], size: int) -> list[tuple[str, str]]:

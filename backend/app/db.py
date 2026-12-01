@@ -16,7 +16,7 @@ import numpy as np
 import psycopg
 from pgvector.psycopg import register_vector
 from psycopg.rows import dict_row
-from psycopg.types.json import Jsonb  # noqa: F401 (migrate_sqlite 에서도 사용)
+from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
 log = logging.getLogger("pdfbrief.db")
@@ -106,8 +106,9 @@ def create_document(file_name, stored_path, file_size, file_type, pages: list[di
              any(p["source"] == "ocr" or p.get("ocr_regions") for p in pages),   # 그림 영역 OCR 도 OCR 사용
              _cut(ocr_model, 100), extract_s)).fetchone()["id"]
         with c.cursor() as cur:
-            cur.executemany("INSERT INTO pages (document_id, page_no, text, source) VALUES (%s,%s,%s,%s)",
-                            [(doc_id, p["page_no"], p["text"], p["source"]) for p in pages])
+            cur.executemany("INSERT INTO pages (document_id, page_no, text, source, blocks) VALUES (%s,%s,%s,%s,%s)",
+                            [(doc_id, p["page_no"], p["text"], p["source"],
+                              Jsonb(p["blocks"]) if p.get("blocks") is not None else None) for p in pages])
         return doc_id
 
 
@@ -118,7 +119,7 @@ def get_document(doc_id: int) -> dict | None:
 
 def get_pages(doc_id: int) -> list[dict]:
     with _conn() as c:
-        return c.execute("SELECT page_no, text, source FROM pages WHERE document_id = %s ORDER BY page_no",
+        return c.execute("SELECT page_no, text, source, blocks FROM pages WHERE document_id = %s ORDER BY page_no",
                          (doc_id,)).fetchall()
 
 

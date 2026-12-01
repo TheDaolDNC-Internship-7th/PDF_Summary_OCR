@@ -175,6 +175,32 @@ details summary { cursor: pointer; }
 .page-text { margin-bottom: 14px; }
 .page-label { font-size: 12px; color: var(--muted); border-bottom: 1px dashed var(--line); margin-bottom: 4px; }
 .pre { white-space: pre-wrap; word-break: break-word; }
+/* 원문 블록 (SCR-04): 종류 뱃지 + 블록 구분선 — v0.14 ojh-sub */
+.ocr-block { white-space: pre-wrap; word-break: break-word; padding: 5px 0 5px 2px; border-bottom: 1px dotted var(--line); }
+.page-text .ocr-block:last-child { border-bottom: 0; }
+.badge.block-type { margin: 0 6px 0 0; background: var(--accent-weak); color: var(--accent); }
+.badge.rescued { margin: 0 6px 0 0; background: transparent; border: 1px dashed var(--muted); color: var(--muted); }
+.ocr-title { font-weight: 600; }
+/* 원문 속 마크다운 표 — 좁은 칸에서는 표만 가로 스크롤 */
+.md-table-wrap { overflow-x: auto; max-width: 100%; }
+.md-table { border-collapse: collapse; margin: 4px 0; font-size: 13px; white-space: normal; }
+.md-table th, .md-table td { border: 1px solid var(--line); padding: 3px 8px; text-align: left; vertical-align: top; }
+.md-table thead th { background: #f2f4f7; font-weight: 600; }
+.md-table th:empty::after, .md-table td:empty::after { content: '\00a0'; }
+/* 처리 중 진행 막대 */
+.progress-track { width: 220px; height: 6px; border-radius: 3px; background: #e6e9ee; overflow: hidden; }
+.progress-fill { height: 100%; background: var(--accent); border-radius: 3px; transition: width 0.3s; }
+/* 미리보기 블록 겹쳐 보기 (추출 경계 + 읽기 순서) */
+.preview-stage { position: relative; }
+.block-overlay { position: absolute; inset: 0; pointer-events: none; }
+.block-box { position: absolute; border: 1.5px solid rgba(47, 111, 219, .75); border-radius: 2px; }
+.block-box.bbox-table { border-color: rgba(31, 138, 91, .8); }
+.block-box.bbox-chart, .block-box.bbox-image, .block-box.bbox-figure, .block-box.bbox-picture { border-color: rgba(192, 88, 43, .8); }
+.block-box.bbox-title { border-color: rgba(118, 70, 181, .8); }
+.block-num { position: absolute; top: -9px; left: -4px; font-size: 10px; line-height: 1; font-weight: 700;
+  background: var(--accent); color: #fff; border-radius: 7px; padding: 2px 5px; }
+.overlay-toggle { position: absolute; top: 6px; left: 8px; z-index: 5; background: rgba(255, 255, 255, .92);
+  padding: 2px 8px; border: 1px solid var(--line); border-radius: 6px; cursor: pointer; }
 mark.kw { border-radius: 3px; padding: 0 1px; transition: opacity .15s, box-shadow .2s; }
 mark.kw.dim { background: transparent !important; color: inherit !important; opacity: .55; }
 mark.kw.on { box-shadow: 0 0 0 1px currentColor; }

@@ -9,6 +9,8 @@
          (작은 로고·아이콘, 여러 쪽에 반복되는 머리말 이미지, 이미 글자가 덮여 있는 이미지는 제외)
   4. 글자가 거의 없는 쪽 → 이미지나 도형이 있으면 쪽 전체 OCR(스캔·인포그래픽), 아무것도 없으면 빈 쪽(OCR 안 함)
 참고: Datalab Marker 의 '텍스트 레이어 우선 + 필요한 곳만 OCR' 설계 (ARCHITECTURE D14)
+텍스트 레이어 쪽은 블록 [{type: title|text|table|image, text, bbox(0~1000)}] 으로도 돌려준다 (읽기 순서·제목·표 —
+묶는 규칙은 model_bench.routing.blocks_from_lines, v0.14 ojh-sub 에서 가져옴. 줄 글자는 여기의 띄어쓰기 복원본).
 """
 from __future__ import annotations
 
@@ -18,6 +20,8 @@ from dataclasses import dataclass, field
 
 import pymupdf
 
+from model_bench.routing import blocks_from_lines
+
 _BROKEN = re.compile(r"[�-\x00-\x08\x0b\x0c\x0e-\x1f]")
 
 
@@ -25,8 +29,9 @@ _BROKEN = re.compile(r"[�-\x00-\x08\x0b\x0c\x0e-\x1f]")
 class PagePlan:
     mode: str                                   # text | ocr_page | blank
     text: str = ""
-    regions: list[pymupdf.Rect] = field(default_factory=list)   # mode=text 일 때 추가로 OCR 할 이미지 영역
+    regions: list[pymupdf.Rect] = field(default_factory=list)   # mode=text 일 때 추가로 그림 읽기 할 이미지 영역
     reason: str = ""
+    blocks: list[dict] | None = None            # mode=text: 읽기 순서 블록 (regions 는 image 블록으로 끼워 넣음)
 
 
 def settings(cfg: dict, image_ocr: bool | None = None) -> dict:
@@ -45,17 +50,17 @@ def settings(cfg: dict, image_ocr: bool | None = None) -> dict:
     } | ({"image_ocr": bool(image_ocr)} if image_ocr is not None else {})
 
 
-def page_text(page: pymupdf.Page, gap_ratio: float = 0.25) -> str:
-    """텍스트 레이어 + 띄어쓰기 복원. 글자 사이 간격이 글자 크기의 gap_ratio 보다 크면 공백을 넣는다.
-    원래 공백 문자가 있는 일반 PDF 는 그대로 (공백을 두 번 넣지 않음)."""
-    blocks_out = []
+def page_lines(page: pymupdf.Page, gap_ratio: float = 0.25) -> list[list[tuple]]:
+    """텍스트 레이어 줄 + 띄어쓰기 복원 → PyMuPDF 블록별 [(x0, y0, x1, y1, 글자, 글자 크기)].
+    글자 사이 간격이 글자 크기의 gap_ratio 보다 크면 공백을 넣는다 (원래 공백이 있는 PDF 는 그대로)."""
+    out_blocks = []
     for b in page.get_text("rawdict").get("blocks", []):
         if b.get("type") != 0:
             continue
         lines_out = []
         for line in b.get("lines", []):
             horizontal = abs(line.get("dir", (1, 0))[1]) < 0.1
-            out, prev = [], None
+            out, prev, size_max = [], None, 0.0
             for span in line.get("spans", []):
                 size = span.get("size") or 10
                 for ch in span.get("chars", []):
@@ -65,12 +70,94 @@ def page_text(page: pymupdf.Page, gap_ratio: float = 0.25) -> str:
                         out.append(" ")
                     out.append(c)
                     prev = (c, ch["bbox"][2])
+                    size_max = max(size_max, size)
             s = "".join(out).strip()
             if s:
-                lines_out.append(s)
+                x0, y0, x1, y1 = line["bbox"]
+                lines_out.append((x0, y0, x1, y1, s, size_max))
         if lines_out:
-            blocks_out.append("\n".join(lines_out))
-    return "\n".join(blocks_out).strip()
+            out_blocks.append(lines_out)
+    return out_blocks
+
+
+def page_text(page: pymupdf.Page, gap_ratio: float = 0.25) -> str:
+    """텍스트 레이어 + 띄어쓰기 복원 (블록은 줄바꿈으로 이음)."""
+    return "\n".join("\n".join(ln[4] for ln in b) for b in page_lines(page, gap_ratio)).strip()
+
+
+def norm_box(page: pymupdf.Page, r) -> list[int]:
+    """쪽 좌표 → 0~1000 비율 좌표 (OCR 블록과 같은 기준)."""
+    R = page.rect
+    return [round((r[0] - R.x0) / R.width * 1000), round((r[1] - R.y0) / R.height * 1000),
+            round((r[2] - R.x0) / R.width * 1000), round((r[3] - R.y0) / R.height * 1000)]
+
+
+def _table_markdown(table, lines: list[tuple]) -> str | None:
+    """선으로 그린 표 → 마크다운 표. 칸 글자는 띄어쓰기를 복원한 줄 중 중심이 그 칸에 든 것."""
+    rows = []
+    for row in table.rows:
+        cells = []
+        for c in row.cells:
+            if c is None:                                      # 병합된 칸
+                cells.append("")
+                continue
+            txt = " ".join(ln[4] for ln in lines
+                           if c[0] <= (ln[0] + ln[2]) / 2 <= c[2] and c[1] <= (ln[1] + ln[3]) / 2 <= c[3])
+            cells.append(txt.replace("|", "\\|"))
+        rows.append(cells)
+    if not rows:
+        return None
+    n = max(len(r) for r in rows)
+    rows = [(r + [""] * n)[:n] for r in rows]
+    keep = [j for j in range(n) if any(r[j] for r in rows)]   # 표 인식이 만든 빈 열(간격용) 제거
+    cols = [[r[j] for r in rows] for j in keep]
+    merged: list[list[str]] = []                              # 병합 칸 때문에 어긋난 열: 어느 행에서도 둘 다 차지 않으면 한 열로
+    for col in cols:
+        if merged and all(not (a and b) for a, b in zip(merged[-1], col)):
+            merged[-1] = [a or b for a, b in zip(merged[-1], col)]
+        else:
+            merged.append(col)
+    rows = [list(r) for r in zip(*merged) if any(r)] if merged else []
+    n = len(merged)
+    if len(rows) < 2 or n < 2:
+        return None
+    # 칸 나누기가 어긋나 글자를 잃으면(병합 칸·여러 줄 칸 등) 표로 바꾸지 않는다 — 원문 보존이 우선
+    inside = [ln for ln in lines if table.bbox[0] <= (ln[0] + ln[2]) / 2 <= table.bbox[2]
+              and table.bbox[1] <= (ln[1] + ln[3]) / 2 <= table.bbox[3]]
+    want = sum(len(re.sub(r"\s", "", ln[4])) for ln in inside)
+    got = sum(len(re.sub(r"\s", "", c)) for r in rows for c in r)
+    if want and got < 0.8 * want:
+        return None
+    md = ["| " + " | ".join(rows[0]) + " |", "|" + "|".join(["---"] * n) + "|"]
+    return "\n".join(md + ["| " + " | ".join(r) + " |" for r in rows[1:]])
+
+
+def text_blocks(page: pymupdf.Page, regions: list[pymupdf.Rect] | None = None) -> list[dict] | None:
+    """읽기 순서 블록 (제목·본문·표). 선으로 그린 표는 마크다운 표 블록 하나로 (화면이 표로 그림).
+    regions 는 내용 빈 image 블록으로 세로 위치에 끼워 넣는다."""
+    lines = [ln for b in page_lines(page) for ln in b]
+    try:
+        tables = page.find_tables().tables
+    except Exception:
+        tables = []
+    md_tables = []                                             # (bbox, 마크다운) — 표로 바꾼 칸의 줄은 본문에서 뺀다
+    for t in tables:
+        md = _table_markdown(t, lines)
+        if md:
+            md_tables.append((t.bbox, md))
+    inside = lambda ln, bb: bb[0] <= (ln[0] + ln[2]) / 2 <= bb[2] and bb[1] <= (ln[1] + ln[3]) / 2 <= bb[3]
+    rest = [ln for ln in lines if not any(inside(ln, bb) for bb, _ in md_tables)]
+    blocks = blocks_from_lines(rest, page.rect.width, page.rect.height,
+                               [t.bbox for t in tables if all(t.bbox != bb for bb, _ in md_tables)]) or []
+    for bb, md in md_tables:
+        box = norm_box(page, bb)
+        at = next((i for i, b in enumerate(blocks) if b["bbox"] and b["bbox"][1] > box[1]), len(blocks))
+        blocks.insert(at, {"type": "table", "text": md, "bbox": box})
+    for r in regions or []:
+        box = norm_box(page, r)
+        at = next((i for i, b in enumerate(blocks) if b["bbox"] and b["bbox"][1] > box[1]), len(blocks))
+        blocks.insert(at, {"type": "image", "text": "", "bbox": box, "region": True})
+    return blocks or None
 
 
 def image_repeats(doc: pymupdf.Document) -> Counter:
@@ -112,7 +199,7 @@ def plan_page(page: pymupdf.Page, repeats: Counter, st: dict) -> PagePlan:
                 regions.append((area, r))
         regions.sort(key=lambda x: -x[0])
         picked = sorted((r for _, r in regions[: st["max_regions"]]), key=lambda r: (r.y0, r.x0))   # 읽는 순서
-        return PagePlan("text", text=text, regions=picked)
+        return PagePlan("text", text=text, regions=picked, blocks=text_blocks(page, picked))
 
     if images or len(page.get_drawings()) >= 5:
         return PagePlan("ocr_page", reason="글자 없음 + 이미지·도형")    # 스캔본·인포그래픽
@@ -123,3 +210,12 @@ def render_region(page: pymupdf.Page, r: pymupdf.Rect, max_side: int, dpi: int =
     """이미지 영역만 잘라 PNG 로 (긴 변이 max_side 를 넘지 않게)."""
     zoom = min(dpi / 72, max_side / max(r.width, r.height))
     return page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), clip=r).tobytes("png")
+
+
+def box_rect(page: pymupdf.Page, box, pad: float = 0.0) -> tuple[pymupdf.Rect, list[float]]:
+    """0~1000 좌표(+ 쪽 크기 대비 pad 여백) → (쪽 Rect, 실제로 자른 범위 0~1000)."""
+    f = [max(0.0, box[0] / 1000 - pad), max(0.0, box[1] / 1000 - pad),
+         min(1.0, box[2] / 1000 + pad), min(1.0, box[3] / 1000 + pad)]
+    R = page.rect
+    rect = pymupdf.Rect(R.x0 + R.width * f[0], R.y0 + R.height * f[1], R.x0 + R.width * f[2], R.y0 + R.height * f[3])
+    return rect, [v * 1000 for v in f]

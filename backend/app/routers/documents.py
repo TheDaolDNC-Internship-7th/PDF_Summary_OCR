@@ -1,14 +1,17 @@
 """문서 API: IF-01 업로드·추출, IF-02 요약, IF-03 목록·검색, IF-04 상세, IF-05 다운로드."""
 from __future__ import annotations
 
+import json
 import logging
 import mimetypes
+import queue
+import threading
 import uuid
 from pathlib import Path
 from urllib.parse import quote
 
 from fastapi import APIRouter, BackgroundTasks, File, Form, Query, Request, UploadFile
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, Response, StreamingResponse
 
 from .. import config, db
 from ..errors import AppError, NotFound
@@ -32,15 +35,9 @@ def _doc_or_404(doc_id: int) -> dict:
 
 
 # ------------------------------------------------------------------ IF-01
-@router.post("", response_model=UploadResponse, summary="IF-01 업로드 및 텍스트·OCR 추출")
-def upload(request: Request, file: UploadFile = File(...),
-           image_ocr: bool | None = Form(None, description="글자가 있는 쪽의 그림(그래프·캡처)도 OCR (느림). 생략하면 설정 기본값")):
-    cfg = config.get()
-    data = file.file.read()
-    name = Path(file.filename or "upload").name
-    kind = extract.validate(data, name, cfg)
-    pages, ocr_model, took, converted = extract.extract(data, kind, _ai(request), cfg, image_ocr=image_ocr)
-
+def _store_upload(cfg: dict, data: bytes, name: str, kind: str, ex: extract.Extracted, image_ocr) -> UploadResponse:
+    """추출 결과를 저장하고 IF-01 응답을 만든다 (일반·스트리밍 공용)."""
+    pages, ocr_model, took, converted = ex
     up_dir = config.resolve(cfg.get("storage", {}).get("data_dir", "data")) / "uploads"
     up_dir.mkdir(parents=True, exist_ok=True)
     stored = up_dir / f"{uuid.uuid4().hex}{Path(name).suffix.lower()}"
@@ -53,6 +50,46 @@ def upload(request: Request, file: UploadFile = File(...),
              doc_id, name, len(pages), ocr_pages, image_ocr, took)
     return UploadResponse(document_id=doc_id, file_name=name, page_count=len(pages), ocr_used=bool(ocr_pages),
                           ocr_pages=ocr_pages, extract_s=round(took, 2))
+
+
+def _upload_events(ai, cfg: dict, data: bytes, name: str, kind: str, image_ocr):
+    """진행 NDJSON 줄 생성기: {"page", "pages", "step"} … 마지막 줄 {"done": true, "result" | "error"}.
+    추출은 별도 스레드에서 돌리고, 진행 알림을 큐로 받아 한 줄씩 내보낸다."""
+    q: queue.Queue = queue.Queue()
+
+    def worker():
+        try:
+            ex = extract.extract(data, kind, ai, cfg, image_ocr=image_ocr, on_progress=q.put)
+            q.put({"done": True, "result": _store_upload(cfg, data, name, kind, ex, image_ocr).model_dump()})
+        except AppError as e:
+            log.warning("upload %r: %s %s (%s)", name, e.code, e.detail, e.msg_id)
+            q.put({"done": True, "error": e.payload()["error"]})
+        except Exception as e:                                # 처리 못 한 오류도 스트림 형식으로
+            log.exception("streamed upload failed")
+            q.put({"done": True, "error": {"code": "INTERNAL", "msg_id": None,
+                                           "message": "서버 내부 오류가 발생했습니다.", "detail": str(e)[:300]}})
+
+    threading.Thread(target=worker, daemon=True).start()
+    while True:
+        ev = q.get()
+        yield json.dumps(ev, ensure_ascii=False) + "\n"
+        if ev.get("done"):
+            break
+
+
+@router.post("", response_model=UploadResponse, summary="IF-01 업로드 및 텍스트·OCR 추출")
+def upload(request: Request, file: UploadFile = File(...),
+           image_ocr: bool | None = Form(None, description="글자가 있는 쪽의 그림(그래프·캡처)도 읽기 (느림). 생략하면 설정 기본값"),
+           stream: bool = Query(False, description="1 이면 진행 상황을 NDJSON 줄로 보내고 마지막 줄에 결과 (화면 진행 막대용)")):
+    cfg = config.get()
+    data = file.file.read()
+    name = Path(file.filename or "upload").name
+    kind = extract.validate(data, name, cfg)                  # 형식·크기 오류는 스트리밍 전에 일반 오류 응답으로
+    if stream:
+        return StreamingResponse(_upload_events(_ai(request), cfg, data, name, kind, image_ocr),
+                                 media_type="application/x-ndjson")
+    ex = extract.extract(data, kind, _ai(request), cfg, image_ocr=image_ocr)
+    return _store_upload(cfg, data, name, kind, ex, image_ocr)
 
 
 # ------------------------------------------------------------------ IF-02

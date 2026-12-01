@@ -20,6 +20,8 @@ import httpx
 from .. import config
 from ..errors import AIFailed, AITimeout, AIUnavailable
 
+from model_bench.text_blocks import BLOCK_MARKER as _BLOCK_MARKER
+
 log = logging.getLogger("pdfbrief.ai")
 
 
@@ -37,7 +39,7 @@ class AIService:
         raise NotImplementedError
 
     def figure(self, png: bytes) -> tuple[str, str]:
-        """그래프·도표·인포그래픽 이미지의 글자와 숫자 읽기 (텍스트, 모델 이름)."""
+        """그래프·도표·인포그래픽 조각 읽기 (원시 출력, 모델 이름). Surya 는 <|종류|><|x1|>… 형식으로 답한다."""
         raise AIUnavailable("그림 읽기 모델이 설정되지 않음")
 
     def embed_model(self) -> str:
@@ -142,7 +144,7 @@ class LocalAI(AIService):
         if not self.figure_spec:
             return super().figure(png)
         spec = self.figure_spec
-        g = self._call("figure", spec, lambda c: c.generate(spec.prompt or "", images=[png]))
+        g = self._call("figure", spec, lambda c: c.generate(spec.prompt or "", images=[png], system=spec.system))
         return g.text, spec.name
 
     def embed(self, texts):
@@ -198,7 +200,7 @@ class FakeAI(AIService):
         time.sleep(self.delay_s)
         text = prompt.rsplit("[문서]", 1)[-1]   # 마지막 [문서] 표시 뒤가 실제 문서
         sents = [s.strip() for s in re.split(r"(?<=[.!?다])\s+", re.sub(r"\s+", " ", text)) if len(s.strip()) > 10]
-        words = [_josa_strip(w) for w in _WORD.findall(text)]
+        words = [_josa_strip(w) for w in _WORD.findall(_BLOCK_MARKER.sub("", text))]
         common = [w for w, _ in Counter(w for w in words if len(w) >= 2 and w not in _STOP).most_common(12)]
         if not schema:
             return "\n".join(f"- {s}" for s in sents[:5]) or "- (내용 없음)", "fake-llm"
@@ -214,7 +216,10 @@ class FakeAI(AIService):
 
     def figure(self, png: bytes) -> tuple[str, str]:
         time.sleep(self.delay_s)
-        return "**제목:** 가짜 그래프\n*   항목 A: 10\n*   항목 B: 20", "fake-figure"
+        # Surya 와 같은 형식 (실제 모델처럼 표는 닫는 태그를 생략)
+        return ("<|Section-Header|><|0|><|0|><|1000|><|150|><h2>가짜 그래프</h2>"
+                "<|Table|><|0|><|200|><|1000|><|1000|><table><tr><th>항목<th>값<tr><td>항목 A<td>10<tr><td>항목 B<td>20</table>"
+                "<|im_end|>"), "fake-figure"
 
     def embed(self, texts):
         """문자 2-gram 해시 벡터 — 겹치는 글자가 많을수록 유사. 차원은 DB 컬럼(VECTOR(1024))과 같게."""

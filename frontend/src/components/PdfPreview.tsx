@@ -1,7 +1,9 @@
 // SCR-01 구성 요소 7: PDF 미리보기 (썸네일 목록 + 큰 화면, 썸네일 클릭 시 해당 페이지) — FR-02
 // 오른쪽 위 +돋보기 → 확대 팝업 (ZoomModal). 칸 폭은 App 의 Splitter 로 조절.
+// 추출 뒤에는 블록 겹쳐 보기(종류별 테두리 + 읽기 순서 번호)를 큰 화면에 표시 — 왼쪽 위 '블록 표시' 로 끄고 켬 (v0.14 ojh-sub)
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { PDFDocumentProxy } from 'pdfjs-dist'
+import type { PageText } from '../api/types'
 import { isHwp, isPdf, isPreviewableImage } from '../lib/files'
 import { loadPdf, renderPage } from '../lib/pdf'
 import { ZoomModal } from './ZoomModal'
@@ -51,7 +53,36 @@ function ZoomButton({ onClick }: { onClick: () => void }) {
   )
 }
 
-export function PdfPreview({ file, onInfo }: { file: File | null; onInfo?: (i: { pages: number; needsOcr: boolean }) => void }) {
+export function PdfPreview({ file, onInfo, overlayPages }: {
+  file: File | null
+  onInfo?: (i: { pages: number; needsOcr: boolean }) => void
+  /** 추출 결과 쪽들 — 있으면 현재 쪽의 블록을 겹쳐 보여준다 */
+  overlayPages?: PageText[] | null
+}) {
+  const [showBlocks, setShowBlocks] = useState(true)
+  const overlay = (pageNo: number) => {
+    if (!showBlocks || !overlayPages) return null
+    const blocks = overlayPages.find((p) => p.page_no === pageNo)?.blocks?.filter((b) => b.bbox) ?? []
+    if (!blocks.length) return null
+    return (
+      <div className="block-overlay" aria-hidden="true">
+        {blocks.map((b, i) => {
+          const [x1, y1, x2, y2] = b.bbox!
+          return (
+            <div key={i} className={`block-box bbox-${b.type.toLowerCase()}`} title={`${i + 1} · ${b.type}`}
+              style={{ left: `${x1 / 10}%`, top: `${y1 / 10}%`, width: `${(x2 - x1) / 10}%`, height: `${(y2 - y1) / 10}%` }}>
+              <span className="block-num">{i + 1}</span>
+            </div>
+          )
+        })}
+      </div>
+    )
+  }
+  const overlayToggle = overlayPages?.some((p) => (p.blocks ?? []).some((b) => b.bbox)) ? (
+    <label className="muted small overlay-toggle" title="추출한 블록의 경계와 읽기 순서 표시">
+      <input type="checkbox" checked={showBlocks} onChange={(e) => setShowBlocks(e.target.checked)} /> 블록 표시
+    </label>
+  ) : null
   const [doc, setDoc] = useState<PDFDocumentProxy | null>(null)
   const [thumbsBox, setThumbsBox] = useState<HTMLDivElement | null>(null)
   const [current, setCurrent] = useState(1)
@@ -114,7 +145,10 @@ export function PdfPreview({ file, onInfo }: { file: File | null; onInfo?: (i: {
         {imgUrl ? (
           <div className="preview-main">
             <ZoomButton onClick={() => setZoom(true)} />
-            <div className="preview-scroll"><img className="preview-big" src={imgUrl} alt={file.name} /></div>
+            {overlayToggle}
+            <div className="preview-scroll">
+              <div className="preview-stage"><img className="preview-big" src={imgUrl} alt={file.name} />{overlay(1)}</div>
+            </div>
           </div>
         ) : <div className="preview empty">이 형식(TIFF)은 브라우저 미리보기를 지원하지 않습니다.</div>}
         {zoom && imgUrl && <ZoomModal title={file.name} doc={null} imageUrl={imgUrl} page={1} onPage={noop} onClose={closeZoom} />}
@@ -131,8 +165,11 @@ export function PdfPreview({ file, onInfo }: { file: File | null; onInfo?: (i: {
       </div>
       <div className="preview-main">
         {big && <ZoomButton onClick={() => setZoom(true)} />}
+        {big && overlayToggle}
         <div className="preview-scroll">
-          {big ? <img className="preview-big" src={big} alt={`${current}쪽`} /> : <div className="muted center">불러오는 중…</div>}
+          {big ? (
+            <div className="preview-stage"><img className="preview-big" src={big} alt={`${current}쪽`} />{overlay(current)}</div>
+          ) : <div className="muted center">불러오는 중…</div>}
         </div>
         {doc && (
           <div className="pager">

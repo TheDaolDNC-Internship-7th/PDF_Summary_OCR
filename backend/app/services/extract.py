@@ -1,12 +1,18 @@
 """업로드 검증 + 텍스트 추출 (FR-01, FR-03, FR-04, NFR-06).
 
 PDF: 쪽마다 구조를 분석해(pdf_layout) 텍스트 레이어를 먼저 쓰고(FR-03), OCR(FR-04)은 필요한 곳에만 —
-     글자 없는 스캔·인포그래픽 쪽은 쪽 전체, 글자가 있는 쪽은 큰 그림 영역만, 빈 쪽은 건너뜀.
+     글자 없는 스캔·인포그래픽 쪽은 쪽 전체, 글자가 있는 쪽은 큰 그림 영역만('그림 속 글자도 읽기'), 빈 쪽은 건너뜀.
 이미지(PNG/JPEG/TIFF): 전부 OCR. 여러 장짜리 TIFF 는 장마다 한 페이지.
 HWP/HWPX: rhwp 로 PDF 변환 뒤 PDF 경로로 처리 (추출 결과는 변환본 기준).
+
+결과는 쪽마다 블록 [{type, text, bbox(0~1000)}] (화면의 종류 표시·표·미리보기 겹쳐 보기)과,
+블록을 '[종류] 내용' 으로 이은 text (요약·검색용). 블록이 없는 쪽(빈 쪽·레이아웃 없는 OCR)은 blocks=None.
+그림 읽기(ARCHITECTURE D15·D17): OCR 이 내용 없이 남긴 큰 블록·그림 영역을 잘라 ai.figure(Surya)로 한 번씩 읽는다.
+모든 쪽을 처리한 뒤 한꺼번에 (llama-server 동시 1개 → 모델 전환 1번).
 """
 from __future__ import annotations
 
+import html
 import io
 import logging
 import re
@@ -22,6 +28,9 @@ from ..errors import AppError, ExtractFailed, FileTooLarge, InvalidFileType, Too
 from .ai import AIService
 from .hwp import to_pdf
 from . import pdf_layout
+from .surya import _html_tables, parse_surya_blocks
+
+from model_bench.text_blocks import BLOCK_LABELS
 
 log = logging.getLogger("pdfbrief.extract")
 
@@ -71,13 +80,15 @@ def validate(data: bytes, filename: str, cfg: dict) -> str:
 
 # --------------------------------------------------------------- OCR 결과 정리
 _REF = re.compile(r"<\|ref\|>.*?<\|/ref\|>", re.S)
-_DET = re.compile(r"<\|det\|>.*?<\|/det\|>", re.S)
+_DET = re.compile(r"<\|det\|>(.*?)<\|/det\|>", re.S)
 # <BLOCK>종류[x0, y0, x1, y1]<FORK>내용 — 종류 뒤에 <LEVEL1> 같은 제목 단계가 붙기도 한다 (고해상도 입력에서 확인)
 _BLOCK = re.compile(r"<BLOCK>\s*[A-Za-z_]+\s*(?:<LEVEL\d+>)?\s*\[[^\]]*\]\s*(<FORK>)?")
 _TAGS = re.compile(r"<\|[^|>]*\|>|</?(PAGE|BLOCK|FORK)>|</?LEVEL\d+>")
-_BLOCKS = re.compile(r"<BLOCK>\s*([A-Za-z_]+)\s*(?:<LEVEL\d+>)?\s*\[([^\]]*)\]\s*(?:<FORK>)?(.*?)(?=<BLOCK>|<PAGE>|\Z)", re.S)
-_FIG = "\ue000FIG{}\ue000"                       # 그림 읽기 결과가 들어갈 자리 (마지막에 채움)
-_FIG_RE = re.compile(r"\ue000FIG(\d+)\ue000")
+_BLOCK_HEAD = re.compile(r"<BLOCK>\s*([A-Za-z_]+)\s*(?:<LEVEL\d+>)?\s*\[([^\]]*)\]\s*(?:<FORK>)?")
+_REF_HEAD = re.compile(r"<\|ref\|>\s*([^<|]+?)\s*<\|/ref\|>")
+_NUM = re.compile(r"[-+]?\d+(?:\.\d+)?")
+_STRUCT_TAGS = re.compile(r"</?(?:table|td|tr|th|br|hr)[^>]*>", re.I)
+_SURYA = re.compile(r"<\|[A-Za-z][A-Za-z0-9 _-]*\|>\s*<\|\d+\|>")       # Surya 출력 표시 (<|Table|><|x1|>…)
 
 
 def clean_ocr_text(raw: str) -> str:
@@ -86,40 +97,112 @@ def clean_ocr_text(raw: str) -> str:
     t = _DET.sub("", t)
     t = _BLOCK.sub("", t)
     t = _TAGS.sub("", t)
+    t = html.unescape(_STRUCT_TAGS.sub(" ", t))
     lines = [ln.rstrip() for ln in t.splitlines()]
     t = "\n".join(lines).strip()
     return re.sub(r"\n{3,}", "\n\n", t)
 
 
-def parse_blocks(raw: str) -> list[tuple[str, tuple[float, float, float, float] | None, str]]:
-    """레이아웃 출력 → [(종류, 0~1000 비율 좌표, 내용)]. 레이아웃 표시가 없는 출력이면 []."""
+def _bbox(s: str) -> list[int] | None:
+    nums = _NUM.findall(s or "")
+    return [int(float(n)) for n in nums[:4]] if len(nums) >= 4 else None
+
+
+_TABLE_HTML = re.compile(r"<table[^>]*>.*?</table>", re.S | re.I)
+
+
+def _block_content(s: str) -> str:
+    """블록 내용 정리. HTML 표(<table>)는 마크다운 표로 바꿔 화면이 표로 그리게 한다."""
+    if "<table" not in (s or "").lower():
+        return clean_ocr_text(s)
+    parts, pos = [], 0
+    for m in _TABLE_HTML.finditer(s):
+        parts.append(clean_ocr_text(s[pos:m.start()]))
+        md = _html_tables(m.group(0), mark_missing=False)
+        parts.append(md[0] if md else clean_ocr_text(m.group(0)))
+        pos = m.end()
+    parts.append(clean_ocr_text(s[pos:]))
+    return "\n".join(p for p in parts if p)
+
+
+def parse_ocr_blocks(raw: str) -> list[dict] | None:
+    """OCR 출력의 블록 [{type, text, bbox}]. 레이아웃 표시가 없으면(범용 비전 모델) None.
+    - Unlimited-OCR-2: <PAGE>? <BLOCK>종류[x1,y1,x2,y2]<FORK>내용 … (내용이 빈 그림 블록도 위치와 함께 남긴다)
+    - DeepSeek-OCR 계열: <|ref|>종류<|/ref|><|det|>[[x1,y1,x2,y2]]<|/det|>내용 …"""
+    if not raw:
+        return None
+    heads = [(m.start(), m.end(), m.group(1).lower(), _bbox(m.group(2))) for m in _BLOCK_HEAD.finditer(raw)]
+    if not heads and "<|ref|>" in raw:
+        for m in _REF_HEAD.finditer(raw):
+            det = _DET.search(raw, m.end())
+            nxt = raw.find("<|ref|>", m.end())
+            box = _bbox(det.group(1)) if det and (nxt < 0 or det.start() < nxt) else None
+            heads.append((m.start(), m.end() if not det or (0 <= nxt < det.start()) else det.end(),
+                          (m.group(1) or "text").strip().lower(), box))
+    if not heads:
+        return None
+    blocks: list[dict] = []
+    first = clean_ocr_text(raw[:heads[0][0]])
+    if first:
+        blocks.append({"type": "text", "text": first, "bbox": None})
+    for i, (_, e, typ, box) in enumerate(heads):
+        end = heads[i + 1][0] if i + 1 < len(heads) else len(raw)
+        content = _block_content(raw[e:end])
+        if content or box is not None:
+            blocks.append({"type": typ or "text", "text": content, "bbox": box})
+    return blocks or None
+
+
+def format_blocks_text(blocks: list[dict]) -> str:
+    """블록 → 요약·검색용 '[종류] 내용' 텍스트 (여러 줄·표는 표시를 윗줄에). 글자 없는 블록은 넣지 않는다."""
     out = []
-    for kind, box, content in _BLOCKS.findall(raw or ""):
-        try:
-            x0, y0, x1, y1 = (float(v) for v in box.split(","))
-            b = (x0, y0, x1, y1)
-        except ValueError:
-            b = None
-        out.append((kind, b, content))
-    return out
+    for b in blocks:
+        text = (b.get("text") or "").strip()
+        if not text:
+            continue
+        label = BLOCK_LABELS.get((b.get("type") or "").lower(), b.get("type") or "본문")
+        out.append(f"[{label}]\n{text}" if "\n" in text else f"[{label}] {text}")
+    return "\n\n".join(out)
 
 
-# 그림 읽기 모델이 '읽을 글자가 없다'고 답한 경우 (프롬프트로 '없음' 을 요청하지만 문장으로 답하기도 함)
+# 그림 읽기 모델이 '읽을 글자가 없다'고 답한 경우 (Surya 가 없을 때 쓰는 범용 비전 모델 대비)
 _NO_TEXT = re.compile(r"^\s*\(?\s*없음\s*\)?\s*$|보이지 않습니다|포함되어 있지 않|확인할 수 없습니다|읽을 수 있는 (글자|텍스트)가 없")
 
 
 def clean_figure_text(t: str) -> str:
-    """비전 모델이 붙이는 마크다운 강조·글머리표를 걷어낸다. '글자 없음' 답은 빈 문자열."""
+    """범용 비전 모델 답 정리: 마크다운 강조·글머리표·이스케이프를 걷어낸다 (마크다운 표는 화면이 표로 그리므로 유지).
+    '글자 없음' 답은 빈 문자열."""
     if _NO_TEXT.search((t or "").strip()[:200]):
         return ""
     t = re.sub(r"\*\*(.+?)\*\*", r"\1", t or "")
     t = re.sub(r"^\s*[*•]\s+", "- ", t, flags=re.M)
-    t = re.sub(r"\\([*_#|\[\]()-])", r"\1", t)                     # 마크다운 이스케이프 \* → *
-    t = re.sub(r"^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$\n?", "", t, flags=re.M)   # 표 구분줄 |---|---|
+    t = re.sub(r"\\([*_#\[\]()-])", r"\1", t)                      # 마크다운 이스케이프 \* → *
     return re.sub(r"\n{3,}", "\n\n", "\n".join(ln.rstrip() for ln in t.splitlines())).strip()
 
 
-def uncovered_ink(img: Image.Image, boxes: list[tuple[float, float, float, float]]) -> float:
+def _norm(t: str) -> str:
+    return re.sub(r"\s+", "", t or "").lower()
+
+
+def read_figure(raw: str, rect: list[float], page_blocks: list[dict]) -> list[dict]:
+    """그림 읽기 결과 → 그 자리에 넣을 블록들 (좌표는 쪽 기준 0~1000, rescued=True: 화면 '그림 판독' 표시).
+    Surya 형식이면 종류별 블록(표는 마크다운), 아니면 글 한 덩어리. 쪽에 이미 있는 글과 같은 조각은 뺀다."""
+    if _SURYA.search(raw or ""):
+        kids = parse_surya_blocks(raw, rect)
+    else:
+        t = clean_figure_text(raw)
+        kids = [{"type": "image", "text": t, "bbox": [round(v) for v in rect]}] if t else []
+    seen = {_norm(b.get("text")) for b in page_blocks if b.get("text")}
+    out = []
+    for k in kids:
+        n = _norm(k["text"])
+        if n and n not in seen:
+            seen.add(n)
+            out.append({**k, "rescued": True})
+    return out
+
+
+def uncovered_ink(img: Image.Image, boxes: list) -> float:
     """쪽 이미지의 '잉크'(배경색과 다른 픽셀) 중 OCR 블록 어디에도 안 들어간 비율.
     OCR 모델이 그래프를 블록으로 표시조차 하지 않고 건너뛴 경우를 잡는다 (빈 여백은 잉크가 아니라 무시)."""
     g = img.convert("L")
@@ -152,8 +235,8 @@ def _png(img: Image.Image, max_side: int) -> bytes:
 
 
 class Extracted(NamedTuple):
-    pages: list[dict]               # [{page_no, text, source}]
-    ocr_model: str | None           # 실제 쓴 OCR 모델 (OCR 쪽이 없으면 None)
+    pages: list[dict]               # [{page_no, text, source, blocks, ...}] (blocks: 없으면 None)
+    ocr_model: str | None           # 실제 쓴 OCR·그림 읽기 모델 (' + ' 로 이음, OCR 이 없으면 None)
     took: float                     # 소요 초 (HWP 는 변환 시간 포함)
     converted_pdf: bytes | None     # HWP/HWPX 를 변환한 PDF — 미리보기용으로 원본 옆에 저장 (그 외 None)
 
@@ -164,57 +247,72 @@ def preview_path(stored_path: str | Path, file_type: str) -> Path:
     return p.with_suffix(".pdf") if file_type == "hwp" else p
 
 
-def extract(data: bytes, kind: str, ai: AIService, cfg: dict, image_ocr: bool | None = None) -> Extracted:
+class _FigJob(NamedTuple):
+    page: dict                      # 결과를 넣을 쪽
+    block: dict                     # 바꿀 블록 (내용 빈 그림 블록 또는 쪽 전체 자리표시)
+    png: bytes
+    rect: list[float]               # 잘라낸 범위 (쪽 기준 0~1000) — Surya 좌표를 쪽 기준으로 되돌릴 때
+
+
+def extract(data: bytes, kind: str, ai: AIService, cfg: dict, image_ocr: bool | None = None,
+            on_progress=None) -> Extracted:
     """페이지별 텍스트 추출. HWP 는 PDF 로 바꿔 같은 경로로 처리하고 변환본을 돌려준다.
-    image_ocr: 글자가 있는 쪽의 그림도 영역 OCR 할지 (None 이면 config extract.image_ocr.enabled)"""
+    image_ocr: 글자가 있는 쪽의 그림도 읽을지 (None 이면 config extract.image_ocr.enabled)
+    on_progress: 진행 콜백 {"page", "pages", "step"} — step: convert|text|ocr|figures (figures 는 page/pages 가 그림 번호)"""
     ex = cfg.get("extract", {})
-    min_chars = int(ex.get("min_text_chars", 20))
     dpi, max_side, max_pages = int(ex.get("render_dpi", 150)), int(ex.get("max_side", 1600)), int(ex.get("max_pages", 300))
     fx = ex.get("figure_fill", {}) or {}
     fig_on, fig_min, fig_max = bool(fx.get("enabled", True)), float(fx.get("min_area_ratio", 0.03)), int(fx.get("max_per_page", 8))
     fig_uncovered = float(fx.get("uncovered_ink_ratio", 0.25))
+    crop_dpi, pad = int(fx.get("crop_dpi", 300)), float(fx.get("crop_pad", 0.02))
     t0 = time.perf_counter()
     pages: list[dict] = []
     models: list[str] = []                     # 실제로 쓴 OCR·그림 읽기 모델 (순서 유지)
     converted = None
-    fig_jobs: list[bytes] = []                 # 그림 읽기 대기열 — 모든 쪽을 OCR 한 뒤 한꺼번에 (모델 전환 1번)
+    jobs: list[_FigJob] = []
 
     def used(name: str):
         if name and name not in models:
             models.append(name)
 
-    def queue_fig(png: bytes) -> str:
-        fig_jobs.append(png)
-        return _FIG.format(len(fig_jobs) - 1)
+    def emit(page: int, total: int, step: str) -> None:
+        if on_progress is None:
+            return
+        try:
+            on_progress({"page": page, "pages": total, "step": step})
+        except Exception as e:                  # 진행 알림 실패가 추출을 막지 않게
+            log.warning("progress callback failed: %s", e)
 
-    def ocr_page(img: Image.Image, crop) -> str:
-        """쪽 전체 OCR. 내용이 빈 큰 블록(그래프·도표 — 종류 무관)은 잘라서 그림 읽기 대기열로 (crop: 0~1000 좌표 → PNG).
-        OCR 블록 밖에 잉크가 많이 남으면(모델이 그래프를 아예 건너뜀) 쪽 전체를 그림 읽기로 한 번 더."""
+    def ocr_page(pg: dict, img: Image.Image, crop) -> None:
+        """쪽 전체 OCR → pg 에 blocks·text. 내용이 빈 큰 블록(그래프·도표 — 종류 무관)은 잘라서 그림 읽기 대기열로.
+        OCR 블록 밖에 잉크가 많이 남으면(모델이 그래프를 아예 건너뜀) 쪽 전체를 그림 읽기로 한 번 더.
+        crop(box) → (PNG, 실제로 자른 범위 0~1000)."""
         png = _png(img, max_side)
         raw, name = ai.ocr(png)
         used(name)
-        blocks = parse_blocks(raw)
+        blocks = parse_ocr_blocks(raw)
+        pg["blocks"], pg["text"] = blocks, clean_ocr_text(raw)
         if not blocks or not fig_on:
-            return clean_ocr_text(raw)
-        parts, n, empties = [], 0, []
-        for kind, box, content in blocks:
-            area = (box[2] - box[0]) * (box[3] - box[1]) / 1e6 if box else 0
-            if not clean_ocr_text(content).strip():
-                empties.append(kind)
-                if area >= fig_min and n < fig_max:
-                    parts.append(queue_fig(crop(box)))
-                    n += 1
-                    continue
-            parts.append(clean_ocr_text(content))
-        miss = uncovered_ink(img, [b for _, b, _ in blocks if b])
-        log.info("ocr blocks=%d 빈블록=%s 그림읽기=%d 블록밖잉크=%.0f%%", len(blocks),
-                 ",".join(empties) or "-", n, miss * 100)
+            return
+        n, empties = 0, []
+        for b in blocks:
+            box = b["bbox"]
+            if b["text"] or not box:
+                continue
+            empties.append(b["type"])
+            if (box[2] - box[0]) * (box[3] - box[1]) / 1e6 >= fig_min and n < fig_max:
+                jobs.append(_FigJob(pg, b, *crop(box)))
+                n += 1
+        miss = uncovered_ink(img, [b["bbox"] for b in blocks if b["bbox"]])
+        log.info("ocr blocks=%d 빈블록=%s 그림읽기=%d 블록밖잉크=%.0f%%", len(blocks), ",".join(empties) or "-", n, miss * 100)
         if miss >= fig_uncovered:
-            parts.append(queue_fig(png))
-        return "\n".join(p for p in parts if p.strip())
+            whole = {"type": "image", "text": "", "bbox": None, "whole": True}
+            blocks.append(whole)
+            jobs.append(_FigJob(pg, whole, png, [0.0, 0.0, 1000.0, 1000.0]))
 
     try:
         if kind == "hwp":
+            emit(0, 0, "convert")
             # HWP/HWPX → PDF 바이트로 바꾼 뒤 아래 PDF 경로로 처리. 원본 kind 는 호출자가 보관.
             data, _manifest = to_pdf(data, ".hwpx" if data[:2] == b"PK" else ".hwp", cfg)
             converted, kind = data, "pdf"
@@ -230,25 +328,32 @@ def extract(data: bytes, kind: str, ai: AIService, cfg: dict, image_ocr: bool | 
                     raise TooManyPages(doc.page_count, max_pages)
                 st = pdf_layout.settings(cfg, image_ocr)
                 repeats = pdf_layout.image_repeats(doc)
+                total = doc.page_count
                 for page in doc:
                     i = page.number
                     plan = pdf_layout.plan_page(page, repeats, st)
                     if plan.mode == "ocr_page":
+                        emit(i + 1, total, "ocr")
                         pix = page.get_pixmap(dpi=dpi)
                         img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
-                        R = page.rect
 
-                        def crop(b, page=page, R=R):
-                            r = pymupdf.Rect(R.x0 + R.width * b[0] / 1000, R.y0 + R.height * b[1] / 1000,
-                                             R.x0 + R.width * b[2] / 1000, R.y0 + R.height * b[3] / 1000)
-                            return pdf_layout.render_region(page, r, max_side)
-                        pages.append({"page_no": i + 1, "text": ocr_page(img, crop), "source": "ocr"})
+                        def crop(box, page=page):
+                            r, rect = pdf_layout.box_rect(page, box, pad)
+                            return pdf_layout.render_region(page, r, max_side, crop_dpi), rect
+                        pg = {"page_no": i + 1, "source": "ocr"}
+                        ocr_page(pg, img, crop)
+                        pages.append(pg)
                         continue
-                    text = plan.text
-                    for r in plan.regions:                             # '그림 속 글자도 읽기': 그래프 영역 → 그림 읽기
-                        text += "\n\n" + queue_fig(pdf_layout.render_region(page, r, max_side))
-                    pages.append({"page_no": i + 1, "text": text.strip(), "source": "text_layer",
-                                  "ocr_regions": 0, "blank": plan.mode == "blank"})
+                    emit(i + 1, total, "text")
+                    pg = {"page_no": i + 1, "text": plan.text, "source": "text_layer", "blocks": plan.blocks,
+                          "ocr_regions": 0, "blank": plan.mode == "blank"}
+                    for b in plan.blocks or []:
+                        if b.pop("region", False):                    # '그림 속 글자도 읽기': 그래프 영역 → 그림 읽기
+                            r, rect = pdf_layout.box_rect(page, b["bbox"], pad)
+                            jobs.append(_FigJob(pg, b, pdf_layout.render_region(page, r, max_side, crop_dpi), rect))
+                    if plan.blocks:
+                        pg["text"] = format_blocks_text(plan.blocks)
+                    pages.append(pg)
         else:
             try:
                 im = Image.open(io.BytesIO(data))
@@ -258,39 +363,54 @@ def extract(data: bytes, kind: str, ai: AIService, cfg: dict, image_ocr: bool | 
             if n > max_pages:
                 raise TooManyPages(n, max_pages)
             for i in range(n):
+                emit(i + 1, n, "ocr")
                 im.seek(i)
                 frame = ImageOps.exif_transpose(im.copy()).convert("RGB")
 
-                def crop(b, frame=frame):
+                def crop(box, frame=frame):
                     w, h = frame.size
-                    return _png(frame.crop((int(w * b[0] / 1000), int(h * b[1] / 1000),
-                                            int(w * b[2] / 1000), int(h * b[3] / 1000))), max_side)
-                pages.append({"page_no": i + 1, "text": ocr_page(frame, crop), "source": "ocr"})
+                    f = [max(0.0, box[0] / 1000 - pad), max(0.0, box[1] / 1000 - pad),
+                         min(1.0, box[2] / 1000 + pad), min(1.0, box[3] / 1000 + pad)]
+                    part = frame.crop((int(w * f[0]), int(h * f[1]), int(w * f[2]), int(h * f[3])))
+                    return _png(part, max_side), [v * 1000 for v in f]
+                pg = {"page_no": i + 1, "source": "ocr"}
+                ocr_page(pg, frame, crop)
+                pages.append(pg)
 
-        # 그림 읽기: 모아둔 그림을 한꺼번에 (실패해도 추출 전체는 계속 — 그 그림만 비움)
-        results: dict[int, str] = {}
-        for k, png in enumerate(fig_jobs):
+        # 그림 읽기: 모아둔 그림을 한꺼번에 한 번씩 (실패해도 추출 전체는 계속 — 그 그림만 빈 채로)
+        filled = 0
+        for k, job in enumerate(jobs):
+            emit(k + 1, len(jobs), "figures")
             try:
-                txt, name = ai.figure(png)
+                raw, name = ai.figure(job.png)
                 used(name)
-                results[k] = clean_figure_text(txt)
+                kids = read_figure(raw, job.rect, job.page["blocks"])
             except AppError as e:
-                log.warning("그림 읽기 실패 (%d/%d): %s", k + 1, len(fig_jobs), e.detail or e)
-                results[k] = ""
+                log.warning("그림 읽기 실패 (%d/%d): %s", k + 1, len(jobs), e.detail or e)
+                kids = []
+            blocks = job.page["blocks"]
+            at = next(i for i, b in enumerate(blocks) if b is job.block)
+            if kids:
+                filled += 1
+                if job.page["source"] == "text_layer":
+                    job.page["ocr_regions"] += 1
+                if job.block.get("whole"):                         # 쪽 전체 다시 읽기: Surya 블록을 그대로 (쪽 기준 좌표)
+                    blocks[at:at + 1] = kids
+                else:                                              # 그림 블록은 남겨 그 안의 글을 담고, 표는 바로 뒤 표 블록으로
+                    texts = [k["text"] for k in kids if k["type"] != "table"]
+                    keep = [job.block] if texts else []
+                    if texts:
+                        job.block.update(text="\n".join(texts), rescued=True)
+                    blocks[at:at + 1] = keep + [k for k in kids if k["type"] == "table"]
+            elif job.block.get("whole"):
+                del blocks[at]                                     # 쪽 전체 다시 읽기가 아무것도 못 찾음 → 자리표시 제거
         for p in pages:
-            filled = [0]
-
-            def put(m):
-                t = results.get(int(m.group(1)), "")
-                if t:
-                    filled[0] += 1
-                    return f"[그림]\n{t}"
-                return ""
-            p["text"] = re.sub(r"\n{3,}", "\n\n", _FIG_RE.sub(put, p["text"])).strip()
-            if p["source"] == "text_layer":
-                p["ocr_regions"] = filled[0]
-        if fig_jobs:
-            log.info("figure fill jobs=%d filled=%d", len(fig_jobs), sum(1 for v in results.values() if v))
+            if p.get("blocks"):
+                for b in p["blocks"]:
+                    b.pop("whole", None)
+                p["text"] = format_blocks_text(p["blocks"])
+        if jobs:
+            log.info("figure fill jobs=%d filled=%d", len(jobs), filled)
     except AppError:
         raise
     except Exception as e:

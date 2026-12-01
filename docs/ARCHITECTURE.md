@@ -5,12 +5,13 @@
 | 영역 | 스펙 | 상태 |
 |---|---|---|
 | 프론트엔드 | React 19 + TypeScript + Vite, Axios, pdf.js(미리보기) — `frontend/`, 포트 3000 | 구현 (가짜 AI 로 화면 검증) |
-| 백엔드 | Python ≥3.10, FastAPI + uvicorn, uv — `backend/`, 포트 8000 | 구현 (가짜 AI 로 API 검증) |
+| 백엔드 | Python ≥3.10, FastAPI + uvicorn, uv — `backend/`, 포트 8000, 실행 `uv run python -m app` | 구현 (가짜 AI 로 API 검증) |
+| HTTPS | 선택 (기본 끔). `HTTPS_ENABLED`·`SSL_CERTFILE`·`SSL_KEYFILE` (config.yaml `server` 보다 우선), 로컬 인증서는 mkcert. 프론트 프록시는 `API_URL=https://…` + `NODE_EXTRA_CA_CERTS`/`API_INSECURE` | D18 |
 | DB | **PostgreSQL 16 + pgvector 0.5+ · pg_trgm**, 드라이버 psycopg 3 (연결 풀). Docker `pgvector/pgvector:pg16`, 컨테이너 `pdfbrief-db`, 127.0.0.1:5432, 접속 정보 `.env` DATABASE_URL | D12 (D8 대체) |
-| 텍스트 추출 | PyMuPDF 텍스트 레이어 우선 + 쪽 구조 분석으로 OCR 대상 선정 → OCR 이 비운 그림은 그림 읽기 모델로 채움. HWP/HWPX 는 rhwp 로 PDF 변환 후 같은 경로 | D3, D13, D14, D15 |
+| 텍스트 추출 | PyMuPDF 텍스트 레이어 우선 + 쪽 구조 분석으로 OCR 대상 선정 → OCR 이 비운 그림은 그림 읽기 모델로 채움. 결과는 쪽마다 블록(제목·본문·표·그림, 읽기 순서, 표는 마크다운). HWP/HWPX 는 rhwp 로 PDF 변환 후 같은 경로 | D3, D13, D14, D15, D17 |
 | 모델 서빙 | **llama.cpp `llama-server`** (백엔드가 자동 기동/종료), GGUF. ChatGPT 는 OpenAI API(선택) | D6, D7 |
 | OCR 모델 | 1순위 Unlimited-OCR-2 Q6_K (패치 llama.cpp b11913) → 없으면 Gemma 4 E2B 비전 | 후보 (최종 선정 전) |
-| 그림 읽기 모델 | Gemma 4 E2B 비전 (`ai.figure`) — OCR 이 비워 둔 그래프·인포그래픽 블록과 '그림 속 글자도 읽기' 영역 | D15 |
+| 그림 읽기 모델 | **Surya 2.5 Q8_0** (`ai.figure`, Datalab, `--special`) — OCR 이 비워 둔 그래프·인포그래픽 블록과 '그림 속 글자도 읽기' 영역을 조각마다 1회 판독. 가중치 라이선스 확인 필요 | D17 (D15 의 Gemma 대체) |
 | 임베딩 모델 | bge-m3 Q8_0 (1024차원) — **유사 문서 검색(FR-14)** 용 | 후보 |
 | 요약 LLM | Gemma 4 E2B-it UD-Q4_K_XL (thinking 끔) / ChatGPT gpt-4o-mini(선택) | 후보 |
 | 모델 벤치 | `bench/` — uv, pytest, Streamlit, plotly, PyMuPDF, huggingface_hub | 구현 완료 (`BENCH_GUIDE.md`) |
@@ -55,7 +56,7 @@ bench/       모델 선정용 단위 테스트·벤치마크 (backend 가 model_
 | 테이블 | PK | 주요 컬럼 (타입·제약) | 인덱스 |
 |---|---|---|---|
 | documents | id BIGINT IDENTITY | file_name VARCHAR(255), stored_path TEXT UNIQUE, file_size INT >0, file_type ∈ {pdf,image}, page_count INT >0, ocr_used BOOL, ocr_model VARCHAR(100)?, extract_s NUMERIC(8,2)?, created_at TIMESTAMPTZ | created_at DESC, file_name trgm GIN |
-| pages | (document_id, page_no ≥1) | text TEXT, source ∈ {text_layer, ocr} | — |
+| pages | (document_id, page_no ≥1) | text TEXT ('[종류] 내용' 형식), source ∈ {text_layer, ocr}, blocks JSONB? ([{type, text, bbox 0~1000, rescued}], v0.14) | — |
 | summaries | document_id | overview TEXT, key_points JSONB(array), conclusion TEXT, llm ∈ {local, openai}, llm_model VARCHAR(100), elapsed_s NUMERIC(8,2)?, created_at | — |
 | keywords | (document_id, idx SMALLINT ≥0) | word VARCHAR(100), category VARCHAR(50), pages INTEGER[] | word·category trgm GIN, pages GIN |
 | chunks | (document_id, idx ≥0) | page_no INT, text TEXT, model VARCHAR(100), embedding VECTOR(1024) | model, embedding HNSW(cosine) |
@@ -172,6 +173,32 @@ documents 1─1..N pages · 1─0..1 summaries(다시 요약하면 덮어씀) ·
 - 프롬프트: 수치 원문 인용, [그림] 의 그래프·표도 비교·최고/최저·증감 분석, 개요 3~4문장 · 핵심 4~6개(2~3문장, 수치 근거) · 결론 2~3문장.
   '문서에 없는 내용 금지' 는 유지 (분석을 요구하면 배경지식으로 채우려는 경향 → 근거 없는 추측 금지를 명시).
 - 출력이 길어져 LLM `max_tokens` 3072 (입력 조각 6000자 + 출력이 ctx 8192 안에 들도록).
+
+### D17. ojh-sub 통합: 블록 구조·Surya 1회 판독·진행 스트리밍·실문서 벤치 (2026-12-01 팀 회의)
+- 배경: 팀원(오지훈) 브랜치 ojh-sub 는 Unlimited=레이아웃, Surya=조각 판독, 3회 투표·띠 분할·덩어리 검출·LM 표 복원으로 정확도를 올렸지만
+  인포그래픽 1장에 74~247초. dev_lsh 는 PyMuPDF 구조 분석 + 빈 블록 1회 판독으로 빠름. 팀 결정: **dev_lsh 를 바탕으로 합친다**.
+- 가져온 것: ① 실문서 벤치 `bench/samples_real` + `model_bench/layout_bench.py` (+ 그래프 값 검사 `chart_values` 추가)
+  ② 업로드 진행 스트리밍 (IF-01 `?stream=1`, NDJSON) ③ 블록 저장 `pages.blocks` + 원문 블록 표시·마크다운 표·미리보기 겹쳐 보기
+  ④ 텍스트 경로의 제목·표·읽기 순서 (`model_bench.routing.blocks_from_lines`) ⑤ Surya 출력 파서 `services/surya.py`.
+- 바꾼 것: 그림 읽기 모델 Gemma 4 비전 → **Surya 2.5**, 조각마다 **1회만** 읽음 (3회 투표·띠 분할·덩어리 검출·LM 표 복원은 속도 때문에 버림).
+  Surya 의 `<table>` 은 마크다운 표 블록으로, 쪽에 이미 있는 글과 같은 조각은 뺀다. 그림 읽기 결과는 `rescued=true` → 화면 '그림 판독'.
+- 유지한 것: dev_lsh 의 쪽 판단(D14 — 20자 기준, 빈 쪽 건너뜀, 깨진 텍스트 감지, 띄어쓰기 복원, 그림 영역은 선택), 블록 밖 잉크 검사(D15 보완).
+  ojh-sub 의 '100자·이미지 25%' 라우팅은 쓰지 않음 (`classify_page` 는 bench 에만 남김). Unlimited 양자화는 Q6_K 유지 (Q4_K 는 벤치로 확인 후 결정).
+- 표: 선으로 그린 표는 PyMuPDF `find_tables` 칸에 띄어쓰기를 복원한 줄을 넣어 마크다운으로. 병합 칸 때문에 어긋난 열은
+  '어느 행에서도 둘 다 차지 않는 이웃 열' 을 합치고, 칸 나누기로 글자의 20% 이상을 잃으면 표로 바꾸지 않는다(원문 보존 우선).
+  OCR 의 HTML 표도 마크다운으로 (빈 칸은 그대로, Surya 처럼 '?' 를 넣지 않음).
+- 텍스트 형식: `[제목] …`, `[표]\n| … |` — 요약 LLM 이 구조를 알게 함. 키워드 위치 찾기·검색 색인·요약 결과에서는 표시를 뺀다.
+- 라이선스: Surya 코드 Apache-2.0, 가중치 수정 OpenRAIL-M (연 매출·투자 500만 달러 미만 무료, 그 이상 유료) — 관공서 배포 전 확인 필요.
+- 한계·확인 필요: Surya 1회 판독의 정확도·속도는 실측 전 (사용자 측정 — `test_layout_bench`). 블록 겹쳐 보기의 좌표는 OCR 모델 좌표 그대로.
+
+### D18. HTTPS 는 환경변수로 켜는 선택 기능 (2026-12-01 요청)
+- 기본 끔 — 설정이 없으면 예전과 완전히 같다 (http, `uvicorn app.main:app` 실행도 그대로).
+- `HTTPS_ENABLED=1` + `SSL_CERTFILE`·`SSL_KEYFILE`. 환경변수가 config.yaml `server.https/certfile/keyfile` 보다 우선 (PDFBRIEF_FAKE_AI 와 같은 방식).
+- 실행기 `python -m app` 이 TLS 인자를 넣어 uvicorn 을 띄운다. 켜져 있는데 파일이 없으면 이유를 로그에 남기고 종료(exit 1),
+  `uvicorn app.main:app` 으로 직접 띄워 TLS 가 빠지면 시작 단계에서 거부 — DB 접속 실패와 같은 방식 (조용히 http 로 뜨지 않게).
+- 프론트: 코드 수정 없이 설정으로 — `API_URL=https://…` 이면 vite 프록시가 HTTPS 로 전달. Node 는 OS 인증서 목록을 쓰지 않으므로
+  mkcert 인증서는 `NODE_EXTRA_CA_CERTS=$(mkcert -CAROOT)/rootCA.pem` (검증 유지, 권장) 또는 `API_INSECURE=1` (검증 생략, 로컬 전용).
+- 비밀 관리: `*.pem`·`*.key`·`*.crt`·`certs/` 는 .gitignore, 새 변수는 `backend/.env.example` 에 주석으로.
 
 ## 측정 결과 — llama.cpp (M1 Pro 16GB, llama.cpp build 12774, 합성 샘플)
 

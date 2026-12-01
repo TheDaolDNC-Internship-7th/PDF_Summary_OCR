@@ -1,6 +1,7 @@
 // SCR-02 처리 중(로딩) / 오류: 단계 표시 · 경과 시간 · 오류 안내 · 다시 시도 (FR-09, FR-15)
 import { useEffect, useState } from 'react'
 import type { ApiError } from '../api/client'
+import type { ExtractProgress } from '../lib/progress'
 
 export type Stage = 'uploading' | 'extracting' | 'summarizing'
 
@@ -16,16 +17,30 @@ const EXTRACT_LABEL: Record<ExtractKind, string> = {
   text: '텍스트 추출 중…', ocr: 'OCR 인식 중…', hwp: '한글(HWP) 문서 변환 중…',
 }
 
-export function Processing({ stage, uploadPct, extractKind, startedAt, imageOcr = false }: {
-  stage: Stage; uploadPct: number; extractKind: ExtractKind; startedAt: number; imageOcr?: boolean
+/** 백엔드가 알려 주는 추출 진행 단계 (IF-01 ?stream=1) */
+const STEP_LABEL: Record<string, string> = {
+  convert: '한글(HWP) 문서 변환 중', text: '텍스트 읽는 중', ocr: '글자 인식(OCR) 중', figures: '그림·표 읽는 중',
+}
+
+/** 진행 문구와 막대 비율 — 그림 읽기는 쪽이 아니라 그림 개수 기준 (모든 쪽을 읽은 뒤 한꺼번에) */
+export function progressView(p: ExtractProgress): { text: string; pct: number | null } {
+  const step = STEP_LABEL[p.step] ?? '처리 중'
+  if (p.pages <= 0) return { text: `${step}…`, pct: null }
+  const unit = p.step === 'figures' ? '그림' : '쪽'
+  return { text: `${step}… ${unit} ${p.page}/${p.pages}`, pct: Math.min(100, Math.round(((p.page - 1) / p.pages) * 100)) }
+}
+
+export function Processing({ stage, uploadPct, extractKind, startedAt, imageOcr = false, progress }: {
+  stage: Stage; uploadPct: number; extractKind: ExtractKind; startedAt: number; imageOcr?: boolean; progress?: ExtractProgress
 }) {
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 1000)   // 1초마다 경과 시간 갱신
     return () => clearInterval(t)
   }, [])
+  const live = progress && stage === 'extracting' ? progressView(progress) : null
   const label = stage === 'uploading' ? `업로드 중… ${uploadPct}%`
-    : stage === 'extracting' ? EXTRACT_LABEL[extractKind]
+    : stage === 'extracting' ? (live?.text ?? EXTRACT_LABEL[extractKind])
     : '요약 중…'
   const idx = STEPS.findIndex((s) => s.key === stage)
   const trail = STEPS.map((s, i) => (i < idx ? s.done : i === idx ? `${s.done.replace(' 완료', '')} 진행` : null))
@@ -35,6 +50,9 @@ export function Processing({ stage, uploadPct, extractKind, startedAt, imageOcr 
     <div className="state-box" role="status" aria-live="polite">
       <div className="spinner" />
       <div className="state-title">{label}</div>
+      {live?.pct != null && (
+        <div className="progress-track" aria-hidden="true"><div className="progress-fill" style={{ width: `${live.pct}%` }} /></div>
+      )}
       <div className="muted">{trail}</div>
       <div className="elapsed">경과 {sec >= 60 ? `${Math.floor(sec / 60)}분 ${sec % 60}초` : `${sec}초`}</div>
       {extractKind === 'ocr' && stage === 'extracting' && (

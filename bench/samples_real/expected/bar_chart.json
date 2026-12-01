@@ -1,0 +1,25 @@
+{
+  "doc": "bar_chart.png",
+  "kind": "image",
+  "pages": 1,
+  "took_max_s": 300,
+  "must_contain": [
+    "30세이상대학교이상졸업인구",
+    "50.9%",
+    "42.8%",
+    "8.1%p",
+    "72.6%",
+    "81.2%",
+    "68.5%",
+    "70.3%",
+    "남자",
+    "여자"
+  ],
+  "min_blocks": {
+    "title": 1,
+    "table": 1
+  },
+  "min_tables": 1,
+  "max_empty_figures": 1,
+  "note": "v0.14: 표 기대값 2→1 (Surya 1회 판독 — 차트 3개 중 1개만 표, 값은 must_contain 에서 모두 검사). 이전 2 는 ojh-sub LM 표 복원 기준"
+}

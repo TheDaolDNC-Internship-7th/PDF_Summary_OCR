@@ -24,7 +24,10 @@ export interface SummaryResponse {           // IF-02
   elapsed_s: number
 }
 
-export interface PageText { page_no: number; text: string; source: 'text_layer' | 'ocr' }
+/** 쪽 안의 블록 (제목·본문·표·그림…). bbox 는 쪽 기준 0~1000, 표는 마크다운. rescued: 그림 읽기 모델(Surya)이 읽음 */
+export interface OcrBlock { type: string; text: string; bbox: number[] | null; rescued?: boolean }
+
+export interface PageText { page_no: number; text: string; source: 'text_layer' | 'ocr'; blocks?: OcrBlock[] | null }
 
 export interface DocumentDetail {            // IF-04
   document_id: number

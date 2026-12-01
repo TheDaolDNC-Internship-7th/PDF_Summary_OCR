@@ -1,6 +1,32 @@
 # DEVLOG.md
 
-## v0.13 (예정) — 2026-11-30 · 표·그래프 놓침 보완 + 분석형 요약
+## v0.14 (예정) — 2026-12-01 · ojh-sub 통합 (블록·Surya 1회 판독·진행 스트리밍·실문서 벤치) + HTTPS 설정
+- 팀 회의 결정: dev_lsh 를 바탕으로 ojh-sub(오지훈) 기능을 합침. 그림 읽기 = Surya, 3회 읽기는 버리고 1회 (속도), PyMuPDF 구조 분석 유지 (ARCHITECTURE D17)
+- 가져옴 (ojh-sub `dee47b1`)
+  - 실문서 벤치: `bench/samples_real` 9종 + 기대값, `model_bench/layout_bench.py`, `backend/tests/test_layout_bench.py`
+    (실제 모델 — `PDFBRIEF_LAYOUT_BENCH=1` 일 때만 실행, 평소 pytest 는 건너뜀). census 기대값에 그래프 값 `chart_values` 6개 추가
+  - 진행 스트리밍: IF-01 `?stream=1` → NDJSON `{"page","pages","step"}` … `{"done", result|error}`. 화면에 '쪽 3/10 · 글자 인식 중', '그림 2/5' + 진행 막대
+  - 블록: `pages.blocks` JSONB (schema.sql ALTER 자동 적용), IF-04 응답, 원문 패널 블록 종류 뱃지·마크다운 표·'그림 판독' 표시, 미리보기 블록 겹쳐 보기('블록 표시')
+  - 텍스트 경로 구조: 제목(글자 크기·번호)·본문·표·읽기 순서 — `routing.blocks_from_lines` 로 나눠 우리 띄어쓰기 복원 줄을 넣음
+  - Surya 파서 `services/surya.py`, ModelSpec `system`, 요약 프롬프트의 [종류] 표시 규칙, `find_pages` 표시 제외, `lib/{progress,blocks,markdown}.ts` (+테스트)
+- 바꿈
+  - 그림 읽기 모델 Gemma 4 비전 → **Surya 2.5 Q8_0** (`ai.figure`, `--special`, 환각 억제 시스템 프롬프트), 조각마다 1회. 조각은 300dpi + 여백 2%
+  - 추출 결과를 블록 중심으로: 빈 그림 블록 자리에 Surya 블록(표는 마크다운)을 끼워 넣고, 쪽 텍스트는 '[종류] 내용' 으로 다시 만듦. 쪽에 이미 있는 글과 같은 조각은 제외
+  - 선으로 그린 표 → 마크다운 표 (find_tables 칸 + 띄어쓰기 복원 줄, 병합 칸으로 어긋난 열 합치기, 글자 20% 이상 잃으면 표로 안 바꿈 — arch_10p 표 확인)
+  - OCR 의 HTML 표 → 마크다운 표. 요약 결과·검색 색인에서 [종류] 표시 제거. 모델 상태·`models_cli` 에 그림 읽기 모델
+- **HTTPS (요청)**: 기본 끔, `HTTPS_ENABLED=1` + `SSL_CERTFILE`·`SSL_KEYFILE` (config.yaml `server.https/certfile/keyfile` 보다 우선)
+  - 실행기 `uv run python -m app` (config 의 주소·포트, `--port`). 파일이 없으면 로그 + exit 1, `uvicorn` 직접 실행 + HTTPS 면 시작 거부
+  - 프론트: vite 프록시 `API_URL=https://…` + `NODE_EXTRA_CA_CERTS`(권장) / `API_INSECURE=1`. `.gitignore` 에 `*.pem *.key *.crt certs/`, `.env.example` 주석
+  - README '2. 실행 > HTTPS': mkcert 발급 절차, 브라우저 경고 이유
+- 확인: backend pytest 111 (+layout bench 9 건너뜀), bench 23, frontend 19 + tsc, 화면 스모크 52 — **HTTPS 백엔드(자체서명)·http 백엔드 둘 다** 통과.
+  인증서 없음·uvicorn 직접 실행 시 시작 거부, 프록시 3방식(CA 없음 502 / NODE_EXTRA_CA_CERTS / API_INSECURE) 확인. 실제 모델(Surya) 확인은 사용자
+- **사용자 실측** (실문서 벤치 9종 전체, 2분 5초): 7종 통과, 95/98 항목. census 54.5s(ojh-sub 74~247s)·그래프 값 6/6, arch_10p 2.4s(71.6s) → BASELINE.md
+  - census `blocks:image>=8` 실패 → 그림 블록을 Surya 결과로 바꿔 끼운 구조 탓. **그림 블록은 남겨 안의 글을 담고, Surya 표는 바로 뒤 표 블록으로** 수정 (ojh-sub 와 같은 모양, 재측정 필요)
+  - bar_chart `tables>=2` 실패 (1개) → 수치 10개는 모두 읽음. 3개 차트 중 2개는 표가 아닌 글로 나옴 — **사용자 결정: 표 기대값 2→1** (`expected/bar_chart.json` note)
+  - backend pytest 112
+  - **재측정: census 21/21 (55.0s), bar_chart 16/16 (14.3s) → 실문서 벤치 9종 전체 통과**
+
+## v0.13 — 2026-11-30 · 표·그래프 놓침 보완 + 분석형 요약
 - 사용자 테스트 (인포그래픽 캡처 1장, '결혼 계획·의향'): 왼쪽 글자와 사진만 나오고 가운데·오른쪽 막대그래프가 원문에서 빠짐,
   사진 블록에 대한 그림 읽기 모델의 "그래프가 보이지 않습니다…" 답이 원문에 그대로 들어감
   - 로그: 그 이미지에서 채울 블록 1개 (`figure fill jobs=1`) → Unlimited-OCR-2 가 그래프를 **내용 빈 image 블록으로 표시하지 않음**
