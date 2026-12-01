@@ -131,6 +131,7 @@ details summary { cursor: pointer; }
 .doc-info { color: var(--muted); font-size: 13px; padding: 4px 0 2px; }
 .summary h3 { font-size: 15px; margin: 16px 0 6px; }
 .summary p { margin: 0; }
+.conclusion { margin-top: 14px !important; }   /* 결론: 소제목 없이 한 칸 띄운 맺음 문단 */
 .points { margin: 0; padding-left: 22px; }
 .points li { margin: 6px 0; }
 .point-title { color: var(--accent); }

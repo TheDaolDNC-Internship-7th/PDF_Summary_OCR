@@ -1,4 +1,4 @@
-// SCR-03 요약 결과: 문서 정보 · 개요 · 핵심 내용(키워드 굵게) · 구간별 요약(요약 방식 '구간별') · 결론 · 다운로드 · 새 문서 요약
+// SCR-03 요약 결과: 문서 정보 · 개요 · 핵심 내용(키워드 굵게) · 구간별 요약(요약 방식 '구간별') · 맺음 문단(결론, 소제목 없음) · 다운로드 · 새 문서 요약
 import { useState } from 'react'
 import { api, toApiError } from '../api/client'
 import type { DocumentDetail } from '../api/types'
@@ -44,8 +44,7 @@ export function SummaryView({ doc, onNew }: { doc: DocumentDetail; onNew: () => 
           )}
         </>
       )}
-      <h3>결론</h3>
-      <p>{s.conclusion || '-'}</p>
+      {s.conclusion && <p className="conclusion">{s.conclusion}</p>}
       <div className="actions">
         <button className="btn" disabled={busy !== null} onClick={() => download('txt')}>
           {busy === 'txt' ? '받는 중…' : '.txt 다운로드'}

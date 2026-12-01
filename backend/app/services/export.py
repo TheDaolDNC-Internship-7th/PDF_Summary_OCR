@@ -21,7 +21,7 @@ def _font_file() -> str | None:
 
 
 def summary_lines(doc: dict, summary: dict, keywords: list[dict], llm_model: str | None) -> list[tuple[str, str]]:
-    """[(스타일, 텍스트)] — 스타일: title | meta | h | p | li"""
+    """[(스타일, 텍스트)] — 스타일: title | meta | h | p | li | end (맺음말: 소제목 없이 한 줄 띄워 마지막 문단)"""
     ocr = "OCR 사용" if doc["ocr_used"] else "텍스트 추출"
     out = [("title", f"{doc['file_name']} 요약"),
            ("meta", f"{doc['page_count']}쪽 · {ocr} · 요약 모델: {llm_model or '-'} · {doc['created_at'][:10]}"),
@@ -33,7 +33,9 @@ def summary_lines(doc: dict, summary: dict, keywords: list[dict], llm_model: str
         pages = f"p.{sec['page_from']}" + (f"~{sec['page_to']}" if sec["page_to"] != sec["page_from"] else "")
         out += [("p", f"[{pages}] {sec['title']}"), ("p", sec["summary"])]
         out += [("li", f"- {x}") for x in sec["key_points"]]
-    out += [("h", "결론"), ("p", summary["conclusion"] or "-"), ("h", "핵심 키워드")]
+    if summary["conclusion"]:                                  # 결론은 소제목 없이 맺음 문단으로 (v0.19 사용자 요청)
+        out.append(("end", summary["conclusion"]))
+    out.append(("h", "핵심 키워드"))
     by_cat: dict[str, list[str]] = {}
     for k in keywords:
         pages = f" (p.{', '.join(map(str, k['pages']))})" if k["pages"] else ""
@@ -49,13 +51,15 @@ def to_txt(lines: list[tuple[str, str]]) -> bytes:
             buf += [text, "=" * 40]
         elif style == "h":
             buf += ["", f"■ {text}"]
+        elif style == "end":
+            buf += ["", text]
         else:
             buf.append(text)
     return ("\n".join(buf) + "\n").encode("utf-8-sig")   # BOM: Windows 메모장에서 한글 깨짐 방지
 
 
 def to_pdf(lines: list[tuple[str, str]]) -> bytes:
-    sizes = {"title": 17, "meta": 9, "h": 13, "p": 10.5, "li": 10.5}
+    sizes = {"title": 17, "meta": 9, "h": 13, "p": 10.5, "li": 10.5, "end": 10.5}
     W, H, M = 595, 842, 56                                  # A4, 여백
     font_file = _font_file()
     font = pymupdf.Font(fontfile=font_file) if font_file else pymupdf.Font("cjk")
@@ -88,7 +92,7 @@ def to_pdf(lines: list[tuple[str, str]]) -> bytes:
     for style, text in lines:
         size = sizes[style]
         indent = 12 if style == "li" else 0
-        gap_before = {"h": 14, "title": 0}.get(style, 3)
+        gap_before = {"h": 14, "end": 10, "title": 0}.get(style, 3)
         rows = wrap(text, size, W - 2 * M - indent)
         for j, row in enumerate(rows):
             lh = size * 1.6

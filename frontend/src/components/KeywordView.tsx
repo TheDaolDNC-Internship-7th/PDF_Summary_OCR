@@ -181,8 +181,7 @@ export function KeywordView({ doc, activeBlock, blockNavigation, onNavigated }: 
                 </li>
               ))}
             </ol>
-            <h4>결론</h4>
-            <p><Highlighted text={s.conclusion} keywords={doc.keywords} colors={colors} selected={selected} afterFirst={marker} firsts={sumFirsts[sumFirsts.length - 1]} /></p>
+            <p className="conclusion"><Highlighted text={s.conclusion} keywords={doc.keywords} colors={colors} selected={selected} afterFirst={marker} firsts={sumFirsts[sumFirsts.length - 1]} /></p>
             <div className="muted small">번호를 누르면 원문의 해당 위치로 이동합니다.</div>
           </div>
         </div>

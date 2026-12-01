@@ -194,6 +194,8 @@ def test_download_txt_and_pdf(client, digital_pdf):
     assert "_summary.txt" in t.headers["content-disposition"]
     body = t.content.decode("utf-8-sig")
     assert "■ 개요" in body and s["summary"]["overview"][:10] in body and "■ 핵심 키워드" in body
+    concl = s["summary"]["conclusion"]                                       # 결론: 소제목 없이 맺음 문단 (v0.19)
+    assert "결론" not in body and concl and f"\n\n{concl}\n\n■ 핵심 키워드" in body
     p = client.get(f"/api/documents/{doc}/download", params={"format": "pdf"})
     assert p.status_code == 200 and p.content[:5] == b"%PDF-"
     with pymupdf.open(stream=p.content, filetype="pdf") as d:

@@ -1,6 +1,14 @@
 # DEVLOG.md
 
-## v0.18 (예정) — 2026-12-01 · Office 변환 PDF 한글 깨짐 수정: 변환 전 글꼴 통일 (ARCHITECTURE D21)
+## v0.19 (예정) — 2026-12-01 · 요약 결과에서 '결론' 소제목 제거
+- 요청: 요약 결과에 고정으로 붙는 '개요 / 핵심 내용 / 결론' 중 '결론' 소제목을 뺌. 소제목은 LLM 출력이 아니라 화면·내보내기의 고정 문구
+  (LLM 은 overview·key_points·conclusion JSON 만 냄 — 프롬프트·API·DB 는 그대로)
+- 결론 내용은 소제목 없이 한 칸 띄운 맺음 문단으로 남김 (비어 있으면 안 보임, 예전 '-' 표시 없앰)
+  - 화면: 요약 탭(`SummaryView`), 키워드 탭 요약문 칸(`KeywordView`), `.conclusion` 위 여백
+  - 다운로드: .txt 는 빈 줄 + 문단, .pdf 는 위 여백 10pt 문단 (`export.summary_lines` 스타일 `end`)
+- 확인: backend pytest 148 (다운로드 테스트에 '결론' 없음·맺음 문단 위치 확인 추가), frontend 24 + tsc, 화면 스모크 57/57 (요약 화면 캡처 확인)
+
+## v0.18 — 2026-12-01 · Office 변환 PDF 한글 깨짐 수정: 변환 전 글꼴 통일 (ARCHITECTURE D21)
 - 사용자 보고: docx 요약은 정상인데 미리보기(변환 PDF) 한글이 빈칸
 - 원인: 문서 글꼴(나눔스퀘어·맑은 고딕)이 없으면 LibreOffice 가 한글 없는 번들 글꼴(LinuxLibertine 등)로 찍음. 게다가 headless 변환은
   시스템 글꼴을 보지 못함 (macOS 실측: 'Apple SD Gothic Neo'·'Arial Unicode MS' 로 바꿔도 못 찾음). 글자 값은 남아 추출·요약은 정상
