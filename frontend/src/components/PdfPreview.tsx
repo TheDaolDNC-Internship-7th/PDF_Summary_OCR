@@ -193,11 +193,13 @@ export function PdfPreview({ request, file, onInfo, overlayPages, onBlockHover, 
 
   return (
     <div className="preview" onMouseLeave={() => setMouseBlock(null)}>
-      <div className="thumbs" ref={setThumbsBox}>
-        {doc && Array.from({ length: doc.numPages }, (_, i) => (
-          <Thumb key={i} doc={doc} pageNo={i + 1} active={current === i + 1} onClick={() => setCurrent(i + 1)} root={thumbsBox} />
-        ))}
-      </div>
+      {doc && (
+        <div className="thumbs" ref={setThumbsBox}>
+          {Array.from({ length: doc.numPages }, (_, i) => (
+            <Thumb key={i} doc={doc} pageNo={i + 1} active={current === i + 1} onClick={() => setCurrent(i + 1)} root={thumbsBox} />
+          ))}
+        </div>
+      )}
       <div className="preview-main">
         {big && <ZoomButton onClick={() => setZoom(true)} />}
         {big && overlayToggle}

@@ -61,6 +61,12 @@ try {
   check('FR-02 미리보기 썸네일 2쪽', (await page.locator('.thumb').count()) === 2)
   await page.locator('.thumb').nth(1).click()
   check('썸네일 클릭 → 페이지 이동', await page.getByText('2 / 2').isVisible())
+  const stripBox = await page.locator('.preview-card .thumbs').boundingBox()
+  const mainBox = await page.locator('.preview-card .preview-main').boundingBox()
+  const stripRow = (await page.locator('.thumbs').evaluate((el) => getComputedStyle(el).flexDirection)) === 'row'
+  check('썸네일 띠지: 미리보기 카드 안 위쪽 가로 스트립', stripBox && mainBox
+    && stripBox.y + stripBox.height <= mainBox.y + 2 && stripRow,
+    `${Math.round(stripBox?.width ?? 0)}px`)
   await shot(page, '02-selected')
 
   // 미리보기 크기 조절 (Splitter): 오른쪽으로 끌면 커지고, 더블클릭하면 기본 폭
@@ -74,6 +80,8 @@ try {
   await page.mouse.up()
   const w1 = (await card.boundingBox()).width, i1 = (await img.boundingBox()).width
   check('Splitter 오른쪽 드래그 → 미리보기 확대', w1 > w0 + 250 && i1 > i0 + 200, `칸 ${Math.round(w0)}→${Math.round(w1)}px, 페이지 ${Math.round(i0)}→${Math.round(i1)}px`)
+  const s1 = (await page.locator('.preview-card .thumbs').boundingBox()).width
+  check('띠지: 스플리터와 함께 넓어짐', s1 > w0 * 0.7, `띠지 ${Math.round(s1)}px`)
   await shot(page, '02b-splitter-wide')
   await page.reload()
   await input.setInputFiles(path.join(SAMPLES, 'ko_report.pdf'))
@@ -194,6 +202,21 @@ try {
   check('좁은 폭: 키워드 칩 두 줄 이하', (await page.locator('.chips').boundingBox()).height <= 66)
   await shot(page, '07c-narrow-keywords')
   await page.locator('.splitter').dblclick()
+
+  // 넓은 표·긴 문자열이 결과 칸에 들어와도 스플리터 최대 + 페이지 가로 스크롤 없음
+  await page.evaluate(() => {
+    document.querySelector('.result-card')?.insertAdjacentHTML('beforeend',
+      '<table style="width:2000px"><tr>' + '<td>widecell</td>'.repeat(20) + '</tr></table>'
+      + '<p>' + 'a'.repeat(500) + '</p>')
+  })
+  const spw = await page.locator('.splitter').boundingBox()
+  await page.mouse.move(spw.x + spw.width / 2, spw.y + 100)
+  await page.mouse.down()
+  await page.mouse.move(spw.x + spw.width / 2 + 900, spw.y + 100, { steps: 8 })
+  await page.mouse.up()
+  await page.waitForTimeout(300)
+  const docW = await page.evaluate(() => document.documentElement.scrollWidth)
+  check('넓은 표 + 스플리터 최대: 페이지 가로 스크롤 없음', docW === 1400, `${docW}px`)
 
   // SCR-05 문서 목록
   await page.locator('.tabs').getByRole('button', { name: '문서 목록' }).click()

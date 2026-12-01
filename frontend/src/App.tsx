@@ -177,11 +177,14 @@ export default function App() {
       if (detail.summary) setSummaryMode(detail.summary.mode ?? 'default')    // 저장된 결과의 요약 방식으로 맞춤
       setJob(detail.summary ? { stage: 'done', docId: id } : { stage: 'idle', docId: id })
       setResultTab('summary')
-      // 원본 미리보기 (HWP 는 백엔드가 변환 PDF 를 준다). 실패해도 결과는 보임
+      // 원본 미리보기 (HWP·Office 는 백엔드가 변환 PDF 를 준다). 실패해도 결과는 보임
       setConverted(null)
+      const office = isHwp({ name }) || isOffice({ name })
       try {
-        const original = await api.original(id, isHwp({ name }) || isOffice({ name }) ? pdfName(name) : name)
+        const original = await api.original(id, office ? pdfName(name) : name)
         if (request !== savedRequest.current) return
+        // 변환 PDF 를 converted 로도 둬야 블록 오버레이 조건(previewFile === converted)이 맞는다
+        if (office) setConverted(original)
         setFile(original)
         setPreviewRequest({ status: 'idle' })
       } catch (e) {
