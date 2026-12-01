@@ -47,6 +47,9 @@ extract:
 hwp:
   bin: ""                  # 비우면 backend/bin/rhwp → PATH 순 탐색 (환경변수 RHWP_BIN 우선)
   timeout_s: 180           # 변환 1회 제한 시간. 넘으면 MSG-03
+  # 변환 전에 문서의 모든 글꼴을 이 중 '이 PC 에 설치된 첫 번째' 로 바꿈 (없는 글꼴 → 한글 빈칸 방지).
+  # 하나도 없으면 바꾸지 않음. Windows 맑은 고딕 → macOS 기본 → 나눔고딕·Noto (Linux 는 fonts-nanum 또는 fonts-noto-cjk 설치)
+  fonts: ["Malgun Gothic", "Apple SD Gothic Neo", "NanumGothic", "Noto Sans CJK KR", "Noto Sans KR"]
   profile: print           # 인쇄 등가 출력 (편집용 표시 억제)
   backend: svg             # direct 는 native-skia 빌드 필요
   font_paths: []           # 추가 한글 폰트 경로 (없으면 시스템 폰트 + rhwp 자동 공급)
@@ -54,6 +57,9 @@ hwp:
 office:
   bin: ""                  # 비우면 자동 설치 탐색 → PATH 의 soffice (환경변수 OFFICE_BIN 우선)
   timeout_s: 180           # 변환 1회 제한 시간. 넘으면 MSG-03
+  # 변환 전에 문서의 모든 글꼴을 이 중 '이 PC 에 설치된 첫 번째' 로 바꿈 (없는 글꼴 → 한글 빈칸 방지).
+  # 하나도 없으면 바꾸지 않음. Windows 맑은 고딕 → macOS 기본 → 나눔고딕·Noto (Linux 는 fonts-nanum 또는 fonts-noto-cjk 설치)
+  fonts: ["Malgun Gothic", "Apple SD Gothic Neo", "NanumGothic", "Noto Sans CJK KR", "Noto Sans KR"]
 
 ai:
   mode: local                # local | fake (fake = 모델 없이 고정 응답, 화면/API 개발용). 환경변수 PDFBRIEF_FAKE_AI=1 이 우선

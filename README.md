@@ -79,7 +79,9 @@ uv run python tools/hwp_cli.py check     # 바이너리·버전 확인
   실패해도 서버는 정상 시작하고 Office 형식만 막힙니다 (화면에서 고르는 즉시 안내, 모델 목록 패널에 'Office 변환' 상태).
 - 자동 설치를 끄려면 `PDFBRIEF_SKIP_OFFICE_INSTALL=1`. 직접 설치·확인: `cd backend && uv run python -m app.libre_office_install`
 - 경로 지정: `config.yaml` `office.bin` 또는 환경변수 `OFFICE_BIN` (`LIBREOFFICE_BIN`). 변환 제한 시간 `office.timeout_s` (기본 180초)
-- 한글이 들어간 Office 문서는 OS 에 한글 폰트가 있어야 글자가 제대로 나옵니다.
+- 한글 깨짐 방지: 변환 전에 문서의 모든 글꼴을 이 PC 의 보편 한글 글꼴 하나로 바꿉니다 (`office.fonts` 중 설치된 첫 번째 —
+  Windows 맑은 고딕, macOS Apple SD Gothic Neo). Linux 는 `fonts-nanum` 또는 `fonts-noto-cjk` 를 설치하세요.
+  그래서 변환 미리보기는 원본과 글꼴 모양·쪽 나눔이 조금 다를 수 있습니다.
 
 ### 모델 파일 받기 (약 7GB)
 

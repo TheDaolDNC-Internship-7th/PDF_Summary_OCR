@@ -43,18 +43,39 @@ def _stub_pdf_bytes() -> bytes:
 
 
 def _stub_bin(tmp_path, monkeypatch, fail=False):
-    """가짜 soffice: --outdir 와 입력 파일명에서 input.pdf 경로를 만들어 미리 만든 PDF 복사."""
+    """가짜 soffice: --convert-to 형식대로 출력 파일을 만든다 (pdf 는 미리 만든 PDF, 그 밖은 STUB_OOXML).
+    받은 입력·프로필 글꼴 폴더를 STUB_SEEN 폴더에 남겨 테스트가 확인할 수 있게 한다."""
     pdf = tmp_path / "stub.pdf"
     pdf.write_bytes(_stub_pdf_bytes())
+    ooxml = tmp_path / "stub_ooxml.docx"
+    ooxml.write_bytes(_office_xml_bytes("word/document.xml"))
+    seen = tmp_path / "seen"
+    seen.mkdir(exist_ok=True)
     sh = tmp_path / "soffice"
     sh.write_text('#!/bin/sh\nif [ "$STUB_FAIL" = "1" ]; then echo "stub boom" >&2; exit 1; fi\n'
-                  'outdir=""; prev=""; for a in "$@"; do if [ "$prev" = "--outdir" ]; then outdir="$a"; fi; prev="$a"; done\n'
-                  'stem=$(basename "$prev"); stem=${stem%.*}\n'
-                  'cp "$STUB_PDF" "$outdir/$stem.pdf"\n')
+                  'outdir=""; target=""; profile=""; prev=""\n'
+                  'for a in "$@"; do\n'
+                  '  case "$a" in -env:UserInstallation=file://*) profile="${a#-env:UserInstallation=file://}";; esac\n'
+                  '  if [ "$prev" = "--outdir" ]; then outdir="$a"; fi\n'
+                  '  if [ "$prev" = "--convert-to" ]; then target="$a"; fi\n'
+                  '  prev="$a"\n'
+                  'done\n'
+                  'base=$(basename "$prev"); stem=${base%.*}\n'
+                  'cp "$prev" "$STUB_SEEN/$target-$base"\n'
+                  'ls "$profile/user/fonts" > "$STUB_SEEN/fonts.txt" 2>/dev/null\n'
+                  'if [ "$target" = "pdf" ]; then cp "$STUB_PDF" "$outdir/$stem.pdf"; else cp "$STUB_OOXML" "$outdir/$stem.$target"; fi\n')
     sh.chmod(0o755)
     monkeypatch.setenv("STUB_PDF", str(pdf))
+    monkeypatch.setenv("STUB_OOXML", str(ooxml))
+    monkeypatch.setenv("STUB_SEEN", str(seen))
     monkeypatch.setenv("STUB_FAIL", "1" if fail else "0")
     return str(sh)
+
+
+@pytest.fixture(autouse=True)
+def _no_system_fonts(monkeypatch):
+    """기본은 '설치된 한글 글꼴 없음' (PC 마다 결과가 달라지지 않게). 글꼴 테스트는 직접 바꾼다."""
+    monkeypatch.setattr("app.services.office_fonts.installed_families", lambda: {})
 
 
 # ---------------------------------------------------------------- 검증

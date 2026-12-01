@@ -350,8 +350,8 @@ def extract(data: bytes, kind: str, ai: AIService, cfg: dict, image_ocr: bool | 
         if kind == "office":
             emit(0, 0, "convert")
             # Office → PDF 바이트로 바꾼 뒤 아래 PDF 경로로 처리. 원본 kind 는 호출자가 보관.
-            # 접미사는 임시 파일 이름일 뿐, LibreOffice 가 내용을 보고 형식을 판별한다.
-            data, _manifest = office.to_pdf(data, ".docx" if data[:2] == b"PK" else ".doc", cfg)
+            # 종류(docx/xlsx/pptx/doc/xls/ppt)는 office.to_pdf 가 내용으로 판별. 변환 전에 글꼴을 보편 한글 글꼴로 통일.
+            data, _manifest = office.to_pdf(data, office.sniff_suffix(data), cfg)
             converted, kind = data, "pdf"
         if kind == "pdf":
             try:

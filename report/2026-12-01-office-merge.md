@@ -1,4 +1,4 @@
-# 2026-12-01 · sub-office-to-pdf 통합: Office(docx/xlsx/pptx) 업로드 (v0.17 예정)
+# 2026-12-01 · sub-office-to-pdf 통합: Office(docx/xlsx/pptx) 업로드 (v0.17) + 한글 깨짐 수정 (v0.18)
 
 ## 체크리스트
 - [x] `origin/sub-office-to-pdf` (`242ba24`, 기준 `12b1b6b`) 변경 검토 — 24개 파일, 문서 변경 없음
@@ -33,3 +33,18 @@
 - **표 탐색 격리 비용**: 모든 PDF 에서 선이 있는 쪽마다 자식 프로세스 + PDF 전체 직렬화 → 큰 PDF 추출이 느려질 수 있음. 실문서 벤치로 시간 비교 권장.
 - 한글 Office 문서는 OS 한글 폰트가 필요. Excel 은 시트가 쪽으로 나뉘는 방식이 LibreOffice 인쇄 설정을 따름.
 - 산출물(요구사항·화면 정의서 FR-01/MSG-01, ERD file_type)에 Office 반영은 아직.
+
+## 추가 (v0.18): 변환 PDF 한글 깨짐 수정 (사용자 보고)
+- [x] 원인 확인: 사용자 docx 2개의 변환 PDF 에 한글 없는 글꼴만 임베드(LinuxLibertineG·FrankRuhlHofshi·DejaVuSans) → 첫 쪽 한글이 빈칸
+  - 문서 글꼴: 나눔스퀘어 / 맑은 고딕 (이 Mac 에 없음). 텍스트 값(ToUnicode)은 남아 추출·요약은 정상
+- [x] 1차 시도: 글꼴 이름만 'Apple SD Gothic Neo' 로 바꿈 → 그대로 깨짐. 'Arial Unicode MS'·'AppleGothic' 도 마찬가지
+  → headless LibreOffice 가 시스템 글꼴을 못 봄 (번들 글꼴만 사용)
+- [x] 글꼴 파일을 변환용 임시 프로필 `user/fonts` 에 넣으니 AppleSDGothicNeo-Regular/Bold 임베드, 한글 정상 (첫 쪽 렌더 확인)
+- [x] 구현 `services/office_fonts.py` + `office.to_pdf`
+  - 글꼴 후보 config `office.fonts` (설치된 첫 번째, 설치 글꼴은 PIL 로 OS 글꼴 폴더를 한 번 훑어 캐시 — 이 Mac 0.3초)
+  - OOXML 모든 XML 부품: w:rFonts(테마 참조 제거, eastAsia 없으면 추가), a:latin/ea/cs/font typeface, xl/ 의 name·rFont. 기호 글꼴 유지
+  - 구형 doc/xls/ppt: 내용으로 종류 판별 → OOXML 로 1차 변환 → 글꼴 통일 → PDF
+- [x] 테스트 `test_office_fonts.py` 11개 (가짜 soffice 가 받은 입력·프로필 글꼴 폴더 확인), 기존 stub 은 --convert-to 형식대로 출력
+- [x] 실측: 사용자 docx 2개 + (docx 로 만든) doc 1개 — 한글 정상, 2초대
+- 남은 것: 이미 올린 Office 문서의 미리보기 PDF(사이드카)는 예전 것 그대로 → 다시 올려야 고쳐짐. 원본 글꼴 모양은 보존하지 않음(결정).
+  xlsx·pptx 실문서 확인은 사용자

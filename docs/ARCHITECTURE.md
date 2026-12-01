@@ -234,6 +234,10 @@ documents 1─1..N pages · 1─0..1 summaries(다시 요약하면 덮어씀) ·
 - 검증: 서명(ZIP / OLE) + ZIP 안 핵심 부품(`word/document.xml`·`xl/workbook.xml`·`ppt/presentation.xml`)으로 확장자와 내용이 맞는지 확인.
 - 변환기 탐색: `office.bin` → `OFFICE_BIN` → `LIBREOFFICE_BIN`/`SOFFICE_BIN` → PATH → macOS 앱 경로. `/api/config.office` 로 준비 여부를 알려
   변환기 없는 PC 에서는 선택 즉시 안내(`OFFICE_UNAVAILABLE`), 모델 목록 패널에 'Office 변환' 행.
+- **글꼴 통일 (한글 깨짐 방지)**: 변환 전에 OOXML 안의 모든 글꼴 이름(w:rFonts, DrawingML typeface, xlsx name/rFont)을
+  `office.fonts` 후보 중 설치된 첫 번째로 바꾸고(테마 참조 제거, 기호 글꼴 유지), 그 글꼴 파일을 임시 프로필 `user/fonts` 에 링크한다.
+  이유: 없는 글꼴은 한글 없는 번들 글꼴로 대체되고, headless LibreOffice 는 시스템 글꼴을 못 보는 경우가 있음(macOS 실측).
+  문서 원래 글꼴 모양은 포기하고 '어느 PC 에서나 한글이 보이는 것'을 택함 (사용자 결정). 구형 doc/xls/ppt 는 OOXML 로 한 번 바꾼 뒤 적용.
 - **자동 설치**: 백엔드 시작(lifespan) 때 soffice 가 없으면 OS 별 설치 시도(macOS brew cask, Linux `sudo -n` apt/dnf, Windows winget).
   실패해도 시작은 계속(Office 만 비활성). pytest 중이거나 `PDFBRIEF_SKIP_OFFICE_INSTALL=1` 이면 건너뜀.
   설치가 끝날 때까지(최대 20분) 서버 시작이 기다리는 점은 남은 과제.

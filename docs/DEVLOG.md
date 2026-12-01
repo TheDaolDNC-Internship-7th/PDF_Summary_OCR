@@ -1,6 +1,18 @@
 # DEVLOG.md
 
-## v0.17 (예정) — 2026-12-01 · sub-office-to-pdf 통합: Office(docx/xlsx/pptx) 업로드 (ARCHITECTURE D21)
+## v0.18 (예정) — 2026-12-01 · Office 변환 PDF 한글 깨짐 수정: 변환 전 글꼴 통일 (ARCHITECTURE D21)
+- 사용자 보고: docx 요약은 정상인데 미리보기(변환 PDF) 한글이 빈칸
+- 원인: 문서 글꼴(나눔스퀘어·맑은 고딕)이 없으면 LibreOffice 가 한글 없는 번들 글꼴(LinuxLibertine 등)로 찍음. 게다가 headless 변환은
+  시스템 글꼴을 보지 못함 (macOS 실측: 'Apple SD Gothic Neo'·'Arial Unicode MS' 로 바꿔도 못 찾음). 글자 값은 남아 추출·요약은 정상
+- 수정 (`services/office_fonts.py`): 변환 전에 문서의 모든 글꼴 이름을 config `office.fonts` 후보 중 이 PC 에 설치된 첫 번째로 바꾸고
+  (기본: Malgun Gothic → Apple SD Gothic Neo → NanumGothic → Noto Sans CJK KR → Noto Sans KR, 기호 글꼴은 유지),
+  그 글꼴 파일을 변환용 임시 프로필 `user/fonts` 에 링크. 후보가 하나도 없으면 바꾸지 않음
+- 구형 doc/xls/ppt 는 먼저 docx/xlsx/pptx 로 바꾼 뒤 글꼴 통일 → PDF (LibreOffice 2회). 종류는 내용으로 판별(`office.sniff_suffix`,
+  전에는 구형이면 모두 .doc 로 넘김)
+- 실측 (이 PC, 사용자 docx 2개 + doc 1개): 한글 정상, Apple SD Gothic Neo 임베드, 변환 2초대. 글꼴이 바뀌어 쪽수가 달라질 수 있음 (7→8쪽)
+- 확인: backend pytest 148 (+11 `test_office_fonts.py`)
+
+## v0.17 — 2026-12-01 · sub-office-to-pdf 통합: Office(docx/xlsx/pptx) 업로드 (ARCHITECTURE D21)
 - 가져옴 (sub-office-to-pdf `242ba24`, v0.15 기준 브랜치 → v0.16 위에 합침. git merge 대신 작업 트리에만 반영, 커밋은 사용자)
   - 백엔드: `services/office.py` (LibreOffice headless 로 PDF 변환), `libre_office_install.py` (시작 시 없으면 OS 별 자동 설치, `PDFBRIEF_SKIP_OFFICE_INSTALL=1` 로 끔),
     업로드 검증(ZIP 핵심 부품 / OLE 서명), `file_type='office'` (schema.sql 제약 자동 갱신), `/file` 변환 PDF, `/api/config.office`, config `office.{bin,timeout_s}`·허용 확장자
