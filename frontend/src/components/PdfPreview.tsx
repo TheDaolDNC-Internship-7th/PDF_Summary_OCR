@@ -90,7 +90,8 @@ export function PdfPreview({ file, onInfo, overlayPages, onBlockHover, onBlockCl
             <button type="button" key={`${pageNo}:${i}`} {...common}
               aria-label={`${pageNo}쪽 ${i + 1}번 블록 원문 보기`}
               onClick={() => onBlockClick(ref)}
-              onFocus={() => setFocusBlock(ref)}
+              // 클릭으로 받은 초점은 무시한다 (마우스를 떼면 강조도 사라지게). 키보드(Tab) 초점만 강조에 쓴다
+              onFocus={(e) => { if (e.currentTarget.matches(':focus-visible')) setFocusBlock(ref) }}
               onBlur={() => setFocusBlock(null)}
               onMouseEnter={() => setMouseBlock(ref)}
               onMouseLeave={() => setMouseBlock(null)}>

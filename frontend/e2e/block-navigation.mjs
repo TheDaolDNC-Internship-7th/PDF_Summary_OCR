@@ -40,6 +40,9 @@ try {
     return box.scrollTop > 0 && r.top >= b.top && r.bottom <= b.bottom
   })
   assert.equal(await target.evaluate((el) => getComputedStyle(el).boxShadow), 'none')
+  // 클릭한 뒤 마우스를 치우면 원문 강조도 사라진다 (클릭으로 받은 초점은 강조를 붙잡지 않음)
+  await page.mouse.move(5, 5)
+  await page.waitForFunction(() => !document.querySelector('.block-linked'))
   // 보이기 시작한 뒤에도 부드러운 스크롤이 이어지므로, 멈출 때까지 기다린 뒤 다음 단계로 간다
   // (도중에 scrollTop 을 바꾸면 남은 애니메이션이 다음 스크롤을 끊어 테스트가 들쭉날쭉해진다)
   await target.evaluate((el) => new Promise((done) => {
@@ -60,5 +63,5 @@ try {
   await page.waitForTimeout(800)
   assert.equal(await page.evaluate(() => document.querySelector('.keywords .pane-body').scrollTop), 0)
   assert.deepEqual(errors, [])
-  console.log('PASS: 블록 클릭 → 키워드 탭 → 원문 스크롤, 파란 세로선 제거, 같은 블록 재선택·Enter 이동, 탭 재진입 시 재이동 없음')
+  console.log('PASS: 블록 클릭 → 키워드 탭 → 원문 스크롤, 파란 세로선 제거, 같은 블록 재선택·Enter 이동, 탭 재진입 시 재이동 없음, 클릭 후 마우스를 치우면 강조 해제')
 } finally { await browser.close() }
