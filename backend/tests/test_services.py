@@ -120,6 +120,41 @@ def test_progress_is_isolated_by_request(monkeypatch):
     assert progress.get('unknown') == {}
 
 
+def test_long_summary_retries_truncated_json_with_more_tokens():
+    from app.services.ai import FakeAI
+    from app.services.summarize import summarize
+
+    class TruncatedAI(FakeAI):
+        def __init__(self):
+            self.limits = []
+
+        def chat(self, llm, system, prompt, schema=None, options=None):
+            self.limits.append((bool(schema), options['max_tokens']))
+            if schema and options['max_tokens'] < 4096:
+                return '{"overview": "잘린 응답', 'test'
+            return super().chat(llm, system, prompt, schema, options=options)
+
+    ai = TruncatedAI()
+    summary, keywords, _, _ = summarize(
+        [{'page_no': i, 'text': '교육 사업은 승인 후 진행 예정이다. ' * 300} for i in range(1, 4)],
+        'local', ai, {'summary': {'chunk_chars': 6000, 'chunk_max_tokens': 512}})
+    assert summary['overview'] and summary['key_points'] and keywords
+    assert ai.limits[-2:] == [(True, 2048), (True, 4096)]
+    assert all(limit == 512 for schema, limit in ai.limits if not schema)
+
+
+def test_summary_respects_configured_final_token_limit():
+    from app.services.ai import FakeAI
+    from app.services.summarize import summarize
+
+    class AI(FakeAI):
+        def chat(self, *args, **kwargs):
+            assert kwargs['options'] == {'max_tokens': 3000}
+            return super().chat(*args, **kwargs)
+
+    summarize(PAGES, 'local', AI(), {'summary': {'final_max_tokens': 3000}})
+
+
 def test_progress_endpoint_validates_job_id():
     from fastapi import FastAPI
     from fastapi.testclient import TestClient

@@ -42,8 +42,9 @@ def test_relative_server_path_resolved_from_backend_dir():
     assert unl.server.endswith("bench/.vendor/llama.cpp/build/bin/llama-server") and "/backend/../" not in unl.server
 
 
-@pytest.mark.parametrize("schema,expected", [(None, 384), ({"type": "object"}, 1024)])
-def test_summary_stage_token_limits_override_model_default(monkeypatch, schema, expected):
+@pytest.mark.parametrize("schema", [None, {"type": "object"}])
+@pytest.mark.parametrize("options", [None, {"max_tokens": 3072, "temperature": 0}])
+def test_chat_passes_options_without_summary_defaults(monkeypatch, schema, options):
     from types import SimpleNamespace
 
     ai = make({})
@@ -55,7 +56,8 @@ def test_summary_stage_token_limits_override_model_default(monkeypatch, schema, 
             return SimpleNamespace(text="{}")
 
     monkeypatch.setattr(ai, "_call", lambda what, spec, fn: fn(Client()))
-    ai.chat("local", "system", "document", schema)
-    assert captured["max_tokens"] == expected
+    ai.chat("local", "system", "document", schema, options=options)
+    assert {k: v for k, v in captured.items() if k != "response_format"} == (options or {})
+    assert options is None or "response_format" not in options
     if schema:
         assert captured["response_format"]["json_schema"]["schema"] == schema

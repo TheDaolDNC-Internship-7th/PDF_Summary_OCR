@@ -30,7 +30,8 @@ class AIService:
     def ocr(self, png: bytes) -> tuple[str, str]:            # (텍스트, 모델 이름)
         raise NotImplementedError
 
-    def chat(self, llm: str, system: str, prompt: str, schema: dict | None = None) -> tuple[str, str]:
+    def chat(self, llm: str, system: str, prompt: str, schema: dict | None = None,
+             options: dict | None = None) -> tuple[str, str]:
         raise NotImplementedError
 
     def embed(self, texts: list[str]) -> tuple[list[list[float]], str]:
@@ -121,15 +122,12 @@ class LocalAI(AIService):
         g = self._call("ocr", spec, lambda c: c.generate(prompt, images=[png]))
         return g.text, spec.name
 
-    def chat(self, llm, system, prompt, schema=None):
+    def chat(self, llm, system, prompt, schema=None, options=None):
         llm = normalize_llm(llm)
         spec = self.llm_specs.get(llm)
         if spec is None:
             raise AIUnavailable(f"설정에 없는 LLM: {llm}")
-        # 현재 chat 호출은 요약 전용: 스키마 없는 호출은 중간 메모, 있는 호출은 최종 JSON.
-        sc = self.cfg.get("summary", {})
-        limit_key = "final_max_tokens" if schema else "chunk_max_tokens"
-        opts = {"max_tokens": int(sc.get(limit_key, 1024 if schema else 384))}
+        opts = dict(options or {})
         if schema:
             opts["response_format"] = {"type": "json_schema",
                                        "json_schema": {"name": "result", "strict": True, "schema": schema}}
@@ -183,7 +181,7 @@ class FakeAI(AIService):
                 f"<BLOCK>text[10, 50, 500, 200]<FORK>이 텍스트는 가짜 OCR 결과입니다. 실제 모델을 연결하면 이미지의 글자가 나옵니다.\n"
                 f"문서 디지털화와 검색 품질 개선을 위한 예시 문장입니다."), "fake-ocr"
 
-    def chat(self, llm, system, prompt, schema=None):
+    def chat(self, llm, system, prompt, schema=None, options=None):
         time.sleep(self.delay_s)
         text = prompt.rsplit("[문서]", 1)[-1]   # 마지막 [문서] 표시 뒤가 실제 문서
         sents = [s.strip() for s in re.split(r"(?<=[.!?다])\s+", re.sub(r"\s+", " ", text)) if len(s.strip()) > 10]

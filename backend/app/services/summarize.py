@@ -152,7 +152,8 @@ def summarize(pages: list[dict], llm: str, ai: AIService, cfg: dict, report=lamb
         notes = []
         for where, text in split_chunks(pages, chunk_chars):
             report(phase="chunk_summary", pages=where, total=len(pages))
-            out, _ = ai.chat(llm, SYSTEM, CHUNK_PROMPT.format(where=where, text=text))
+            out, _ = ai.chat(llm, SYSTEM, CHUNK_PROMPT.format(where=where, text=text),
+                             options={"max_tokens": int(sc.get("chunk_max_tokens", 384))})
             notes.append(f"({where})\n{out.strip()}")
         source = "다음은 긴 문서를 부분별로 정리한 메모이다.\n\n" + "\n\n".join(notes)
     else:
@@ -160,10 +161,11 @@ def summarize(pages: list[dict], llm: str, ai: AIService, cfg: dict, report=lamb
 
     report(phase="final_summary", total=len(pages))
     prompt = FINAL_PROMPT.format(n_points=sc.get("key_points", "3~5"), n_kw=sc.get("keywords", "5~7"), text=source)
+    final_max_tokens = int(sc.get("final_max_tokens", 2048))
     last_err, model = None, ""
     for attempt in range(2):
         raw, model = ai.chat(llm, SYSTEM, prompt if attempt == 0 else prompt + "\n\n반드시 JSON 객체 하나만 출력하라.",
-                             schema=SCHEMA)
+                             schema=SCHEMA, options={"max_tokens": final_max_tokens * (2 ** attempt)})
         try:
             data = _clean(_parse(raw))
             break

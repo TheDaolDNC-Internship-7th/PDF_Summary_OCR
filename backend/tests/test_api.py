@@ -79,9 +79,9 @@ class CountingAI(FakeAI):
     def __init__(self):
         self.calls = []
 
-    def chat(self, llm, system, prompt, schema=None):
+    def chat(self, llm, system, prompt, schema=None, options=None):
         self.calls.append(bool(schema))
-        return super().chat(llm, system, prompt, schema)
+        return super().chat(llm, system, prompt, schema, options=options)
 
 
 def test_long_document_is_summarized_in_chunks(make_client, digital_pdf):       # FR-06
@@ -96,11 +96,11 @@ class BrokenOnceAI(FakeAI):
     def __init__(self):
         self.n = 0
 
-    def chat(self, llm, system, prompt, schema=None):
+    def chat(self, llm, system, prompt, schema=None, options=None):
         self.n += 1
         if self.n == 1:
             return "죄송합니다, JSON 이 아닙니다", "fake-llm"
-        return super().chat(llm, system, prompt, schema)
+        return super().chat(llm, system, prompt, schema, options=options)
 
 
 def test_summary_retries_when_json_broken(make_client, digital_pdf):

@@ -42,8 +42,8 @@ def test_long_keyword_and_filename_fit_column_limits(client, digital_pdf):
     from app.services.ai import FakeAI
 
     class LongAI(FakeAI):
-        def chat(self, llm, system, prompt, schema=None):
-            raw, m = super().chat(llm, system, prompt, schema)
+        def chat(self, llm, system, prompt, schema=None, options=None):
+            raw, m = super().chat(llm, system, prompt, schema, options=options)
             if schema:
                 d = json.loads(raw)
                 d["keywords"] = [{"word": "가" * 150, "category": "분" * 80}]
