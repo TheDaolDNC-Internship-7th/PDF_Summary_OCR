@@ -22,7 +22,7 @@ describe('merged original view', () => {
     ] }])
     expect(html).toContain('그림 판독')
     expect(html).toContain('ocr-table')
-    expect(html).toContain('<th scope="col"><span></span></th>')
+    expect(html).toContain('<th scope="col"></th>')
     expect(html).toContain('a|b')
     expect(html).not.toContain('&lt;br&gt;')
     expect(html.match(/id="orig-kw-0"/g)).toHaveLength(1)
@@ -30,7 +30,7 @@ describe('merged original view', () => {
   })
   it('renders stored pages without blocks as accessible tables too', () => {
     const html = render([{ page_no: 1, source: 'ocr', text: '|A|B|\n|---|---|\n|alpha<br>beta|2|' }])
-    expect(html).toContain('class="extracted-table"')
+    expect(html).toContain('class="md-table"')
     expect(html.match(/id="orig-kw-0"/g)).toHaveLength(1)
   })
 })

@@ -5,7 +5,7 @@ import { blockLabel } from '../lib/blocks'
 import { categoryColors, firstOccurrences } from '../lib/keywords'
 import { Highlighted } from './Highlighted'
 import { ExtractedText } from './ExtractedText'
-import { plainText } from '../lib/extractedText'
+import { plainText } from '../lib/markdown'
 
 export function KeywordView({ doc }: { doc: DocumentDetail }) {
   const [selected, setSelected] = useState<number | null>(null)
