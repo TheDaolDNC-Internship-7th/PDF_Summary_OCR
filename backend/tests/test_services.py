@@ -155,6 +155,47 @@ def test_summary_respects_configured_final_token_limit():
     summarize(PAGES, 'local', AI(), {'summary': {'final_max_tokens': 3000}})
 
 
+def test_long_summary_chunks_only_within_max_chars():
+    from app.services.ai import FakeAI
+    from app.services.summarize import summarize
+
+    class AI(FakeAI):
+        def __init__(self):
+            self.chunk_chars = 0
+
+        def chat(self, llm, system, prompt, schema=None, options=None):
+            if not schema:
+                self.chunk_chars += prompt.count('가')
+            return super().chat(llm, system, prompt, schema, options=options)
+
+    ai = AI()
+    pages = [{'page_no': i, 'text': '가' * 2000} for i in range(1, 51)]   # 10만 자
+    summarize(pages, 'local', ai, {'summary': {'max_chars': 10000, 'chunk_chars': 3000}})
+    assert ai.chunk_chars == 10000
+
+
+def test_summary_retry_falls_back_when_larger_limit_rejected():
+    from app.errors import AIFailed
+    from app.services.ai import FakeAI
+    from app.services.summarize import summarize
+
+    class AI(FakeAI):
+        def __init__(self):
+            self.limits = []
+
+        def chat(self, llm, system, prompt, schema=None, options=None):
+            self.limits.append(options['max_tokens'])
+            if len(self.limits) == 1:
+                return '{"overview": "잘린 응답', 'test'
+            if options['max_tokens'] > 2048:
+                raise AIFailed('max_tokens too large')
+            return super().chat(llm, system, prompt, schema, options=options)
+
+    ai = AI()
+    summary, _, _, _ = summarize(PAGES, 'local', ai, {'summary': {}})
+    assert summary['overview'] and ai.limits == [2048, 4096, 2048]
+
+
 def test_progress_endpoint_validates_job_id():
     from fastapi import FastAPI
     from fastapi.testclient import TestClient

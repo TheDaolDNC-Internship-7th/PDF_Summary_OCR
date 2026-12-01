@@ -13,7 +13,7 @@ import logging
 import re
 import time
 
-from ..errors import AIFailed
+from ..errors import AIFailed, AITimeout, AIUnavailable
 from .ai import AIService
 
 log = logging.getLogger("pdfbrief.summary")
@@ -145,17 +145,31 @@ def split_chunks(pages: list[dict], size: int) -> list[tuple[str, str]]:
     return out
 
 
+def limit_pages(pages: list[dict], max_chars: int) -> list[dict]:
+    """빈 페이지를 빼고 본문 합계가 max_chars 를 넘지 않게 앞에서부터 자른다."""
+    out, used = [], 0
+    for p in pages:
+        if not p["text"].strip():
+            continue
+        if used >= max_chars:
+            break
+        t = p["text"][: max_chars - used]
+        out.append({**p, "text": t})
+        used += len(t)
+    return out
+
+
 def summarize(pages: list[dict], llm: str, ai: AIService, cfg: dict, report=lambda **state: None) -> tuple[dict, list[dict], str, float]:
     """(summary{overview,key_points,conclusion}, keywords[{word,category,pages}], 모델명, 소요 초)."""
     sc = cfg.get("summary", {})
     t0 = time.perf_counter()
-    full = "\n\n".join(f"[p.{p['page_no']}]\n{p['text']}" for p in pages if p["text"].strip())
-    full = full[: int(sc.get("max_chars", 60000))]
+    used = limit_pages(pages, int(sc.get("max_chars", 60000)))   # 긴 문서도 같은 상한 안에서만 요약
+    full = "\n\n".join(f"[p.{p['page_no']}]\n{p['text']}" for p in used)
     chunk_chars = int(sc.get("chunk_chars", 6000))
 
     if len(full) > chunk_chars:                                   # map → reduce (FR-06)
         notes = []
-        for where, text in split_chunks(pages, chunk_chars):
+        for where, text in split_chunks(used, chunk_chars):
             report(phase="chunk_summary", pages=where, total=len(pages))
             out, _ = ai.chat(llm, SYSTEM, CHUNK_PROMPT.format(where=where, text=text),
                              options={"max_tokens": int(sc.get("chunk_max_tokens", 384))})
@@ -169,8 +183,18 @@ def summarize(pages: list[dict], llm: str, ai: AIService, cfg: dict, report=lamb
     final_max_tokens = int(sc.get("final_max_tokens", 2048))
     last_err, model = None, ""
     for attempt in range(2):
-        raw, model = ai.chat(llm, SYSTEM, prompt if attempt == 0 else prompt + "\n\n반드시 JSON 객체 하나만 출력하라.",
-                             schema=SCHEMA, options={"max_tokens": final_max_tokens * (2 ** attempt)})
+        p = prompt if attempt == 0 else prompt + "\n\n반드시 JSON 객체 하나만 출력하라."
+        try:
+            raw, model = ai.chat(llm, SYSTEM, p, schema=SCHEMA,
+                                 options={"max_tokens": final_max_tokens * (2 ** attempt)})
+        except (AITimeout, AIUnavailable):
+            raise
+        except AIFailed as e:
+            if attempt == 0:
+                raise
+            # 늘린 출력 한도를 모델이 거절하면(출력·컨텍스트 한도 초과) 원래 한도로 한 번 더
+            log.warning("늘린 출력 한도로 재시도 실패, 원래 한도로 다시 시도: %s", e)
+            raw, model = ai.chat(llm, SYSTEM, p, schema=SCHEMA, options={"max_tokens": final_max_tokens})
         try:
             data = _clean(_parse(raw))
             break
