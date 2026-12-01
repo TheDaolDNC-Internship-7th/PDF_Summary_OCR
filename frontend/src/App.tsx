@@ -13,6 +13,7 @@ import { ErrorState, Processing, type ExtractKind, type Stage } from './componen
 import { Splitter } from './components/Splitter'
 import { SummaryView } from './components/SummaryView'
 import { UploadCard } from './components/UploadCard'
+import { blockId } from './lib/blocks'
 import { DEFAULT_EXTS, checkFile, isHwp, pdfName } from './lib/files'
 import { HWP_UNAVAILABLE, MSG } from './messages'
 
@@ -207,10 +208,10 @@ export default function App() {
             <aside className="card preview-card">
               <PdfPreview key={previewFile ? `${previewFile.name}:${previewFile.size}:${previewFile.lastModified}` : 'none'}
                 file={previewFile} onInfo={converted ? undefined : setPreview}
-                onBlockHover={(block) => setHoveredBlock(block && result ? `${result.document_id}:${block}` : null)}
+                onBlockHover={(block) => setHoveredBlock(block && result ? blockId(result.document_id, block) : null)}
                 onBlockClick={(block) => {
                   if (!result || job.stage !== 'done') return
-                  setBlockNavigation({ id: `${result.document_id}:${block}` })
+                  setBlockNavigation({ id: blockId(result.document_id, block) })
                   setResultTab('keywords')
                 }}
                 overlayPages={result && previewFile && (previewFile.name === result.file_name || previewFile === converted) ? result.pages : null} />

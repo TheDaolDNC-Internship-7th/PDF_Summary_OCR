@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { PDFDocumentProxy } from 'pdfjs-dist'
 import type { PageText } from '../api/types'
+import type { BlockRef } from '../lib/blocks'
 import { isHwp, isPdf, isPreviewableImage } from '../lib/files'
 import { loadPdf, renderPage } from '../lib/pdf'
 import { ZoomModal } from './ZoomModal'
@@ -57,8 +58,8 @@ export function PdfPreview({ file, onInfo, overlayPages, onBlockHover, onBlockCl
   file: File | null
   onInfo?: (i: { pages: number; needsOcr: boolean }) => void
   /** 추출 결과 쪽들 — 있으면 현재 쪽의 블록을 겹쳐 보여준다 */
-  onBlockHover?: (block: string | null) => void
-  onBlockClick?: (block: string) => void
+  onBlockHover?: (block: BlockRef | null) => void
+  onBlockClick?: (block: BlockRef) => void
   overlayPages?: PageText[] | null
 }) {
   const [showBlocks, setShowBlocks] = useState(true)
@@ -74,10 +75,10 @@ export function PdfPreview({ file, onInfo, overlayPages, onBlockHover, onBlockCl
           return (
             <button type="button" key={i} className={`block-box bbox-${b.type.toLowerCase()}`} title={`${i + 1} · ${b.type}`}
               aria-label={`${pageNo}쪽 ${i + 1}번 블록 원문 보기`}
-              onClick={() => onBlockClick?.(`${pageNo}:${i}`)}
-              onFocus={() => onBlockHover?.(`${pageNo}:${i}`)}
+              onClick={() => onBlockClick?.({ page: pageNo, index: i })}
+              onFocus={() => onBlockHover?.({ page: pageNo, index: i })}
               onBlur={() => onBlockHover?.(null)}
-              onMouseEnter={() => onBlockHover?.(`${pageNo}:${i}`)}
+              onMouseEnter={() => onBlockHover?.({ page: pageNo, index: i })}
               onMouseLeave={() => onBlockHover?.(null)}
               style={{ left: `${x1 / 10}%`, top: `${y1 / 10}%`, width: `${(x2 - x1) / 10}%`, height: `${(y2 - y1) / 10}%` }}>
               <span className="block-num">{i + 1}</span>

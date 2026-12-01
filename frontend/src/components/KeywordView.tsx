@@ -1,10 +1,16 @@
 // SCR-04 키워드 분류 결과: 분류별 색 칩 · 범례 · 원문/요약문 하이라이트 · 칩 필터 · 번호 → 원문 위치 이동 (FR-05, FR-08)
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { DocumentDetail } from '../api/types'
-import { blockLabel } from '../lib/blocks'
+import { blockId, blockLabel } from '../lib/blocks'
 import { categoryColors, firstOccurrences } from '../lib/keywords'
 import { splitTableSegments, type MdSeg } from '../lib/markdown'
 import { Highlighted } from './Highlighted'
+
+/** 원문 패널(box) 안에서 target 이 위쪽 1/3 지점에 오도록 부드럽게 스크롤 */
+function scrollIntoPane(box: HTMLElement, target: HTMLElement) {
+  const top = target.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop
+  box.scrollTo({ top: Math.max(0, top - box.clientHeight / 3), behavior: 'smooth' })
+}
 
 export function KeywordView({ doc, activeBlock, blockNavigation }: {
   doc: DocumentDetail
@@ -29,11 +35,8 @@ export function KeywordView({ doc, activeBlock, blockNavigation }: {
   useEffect(() => {
     const box = original.current
     if (!box || !blockNavigation) return
-    const target = Array.from(box.querySelectorAll<HTMLElement>('[data-block-id]'))
-      .find((el) => el.dataset.blockId === blockNavigation.id)
-    if (!target) return
-    const top = target.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop
-    box.scrollTo({ top: Math.max(0, top - box.clientHeight / 3), behavior: 'smooth' })
+    const target = box.querySelector<HTMLElement>(`[data-block-id="${CSS.escape(blockNavigation.id)}"]`)
+    if (target) scrollIntoPane(box, target)
   }, [blockNavigation, doc.document_id])
   const colors = useMemo(() => categoryColors(doc.keywords), [doc.keywords])
   const s = doc.summary!
@@ -51,7 +54,7 @@ export function KeywordView({ doc, activeBlock, blockNavigation }: {
     const mark = document.getElementById(`orig-kw-${kw}`)
     const target = mark ?? document.getElementById(`orig-page-${doc.keywords[kw].pages[0]}`)
     if (!box || !target) return
-    box.scrollTo({ top: target.offsetTop - box.offsetTop - box.clientHeight / 3, behavior: 'smooth' })
+    scrollIntoPane(box, target)
     setSelected(kw)
     setFlash({ kw, page: mark ? null : doc.keywords[kw].pages[0] ?? null })
     setTimeout(() => setFlash(null), 1400)
@@ -129,8 +132,10 @@ export function KeywordView({ doc, activeBlock, blockNavigation }: {
             {doc.pages.map((p, pi) => (
               <section key={p.page_no} id={`orig-page-${p.page_no}`} className={`page-text${flash?.page === p.page_no ? ' flash' : ''}`}>
                 <div className="page-label">p.{p.page_no}{p.source === 'ocr' && <span className="badge">OCR</span>}</div>
-                {orig[pi].map((b, bi) => (
-                  <div key={bi} data-block-id={`${doc.document_id}:${p.page_no}:${bi}`} className={`${b.type ? `ocr-block ocr-${b.type.toLowerCase()}` : 'pre'}${activeBlock === `${doc.document_id}:${p.page_no}:${bi}` ? ' block-linked' : ''}`}>
+                {orig[pi].map((b, bi) => {
+                  const id = blockId(doc.document_id, { page: p.page_no, index: bi })
+                  return (
+                  <div key={bi} data-block-id={id} className={`${b.type ? `ocr-block ocr-${b.type.toLowerCase()}` : 'pre'}${activeBlock === id ? ' block-linked' : ''}`}>
                     {b.type && <span className="badge block-type">{blockLabel(b.type)}</span>}
                     {b.rescued && <span className="badge rescued" title="그림 읽기 모델(Surya)이 그래프·표에서 읽은 내용 — 수치는 원본과 확인하세요">그림 판독</span>}
                     {b.segs.length === 0 && b.type ? (
@@ -152,7 +157,8 @@ export function KeywordView({ doc, activeBlock, blockNavigation }: {
                       )
                     })}
                   </div>
-                ))}
+                  )
+                })}
               </section>
             ))}
           </div>
