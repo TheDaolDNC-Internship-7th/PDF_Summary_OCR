@@ -40,7 +40,16 @@ def test_split_chunks_keeps_page_ranges():
     pages = [{"page_no": i, "text": "가" * 100} for i in range(1, 6)]
     chunks = split_chunks(pages, 250)
     assert [w for w, _ in chunks] == ["p.1~2", "p.3~4", "p.5"]
-    assert split_chunks([{"page_no": 1, "text": "나" * 500}], 200)[0] == ("p.1", "[p.1]\n" + "나" * 200)
+    assert split_chunks([{"page_no": 1, "text": "나" * 500}], 200)[0] == ("p.1", "[p.1]\n" + "나" * 194)
+
+
+def test_split_chunks_never_exceed_size_with_labels():
+    short = [{"page_no": i, "text": "가" * 20} for i in range(1, 51)]
+    long = [{"page_no": 51, "text": "나" * 1000}]
+    chunks = split_chunks(short + long, 300)
+    assert all(len(text) <= 300 for _, text in chunks)
+    joined = "".join(text for _, text in chunks)
+    assert joined.count("가") == 20 * 50 and joined.count("나") == 1000           # 글자를 잃지 않는다
 
 
 def test_chunk_pages_splits_long_paragraphs():

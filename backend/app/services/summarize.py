@@ -123,23 +123,29 @@ def find_pages(word: str, pages: list[dict]) -> list[int]:
 
 
 def split_chunks(pages: list[dict], size: int) -> list[tuple[str, str]]:
-    """페이지 경계를 살려 size 글자 안팎으로 묶는다 → [(위치 설명, 텍스트)]."""
-    out, buf, first, last = [], [], None, None
+    """페이지 경계를 살려 size 글자 이내로 묶는다 → [(위치 설명, 텍스트)].
+
+    size 에는 페이지 표시([p.N])와 페이지 사이 줄바꿈도 포함한다.
+    """
+    out, buf, used, first, last = [], [], 0, None, None
     for p in pages:
         t = p["text"].strip()
         if not t:
             continue
-        if buf and sum(len(x) for x in buf) + len(t) > size:
+        label = f"[p.{p['page_no']}]\n"
+        if buf and used + 1 + len(label) + len(t) > size:          # +1 은 페이지 사이 줄바꿈
             out.append((f"p.{first}~{last}" if first != last else f"p.{first}", "\n".join(buf)))
-            buf, first = [], None
+            buf, used, first = [], 0, None
         if first is None:
             first = p["page_no"]
         last = p["page_no"]
         # 한 페이지가 size 보다 길면 잘라서 넣는다
-        while len(t) > size:
-            out.append((f"p.{p['page_no']}", f"[p.{p['page_no']}]\n{t[:size]}"))
-            t = t[size:]
-        buf.append(f"[p.{p['page_no']}]\n{t}")
+        room = max(size - len(label), 1)
+        while len(t) > room:
+            out.append((f"p.{p['page_no']}", label + t[:room]))
+            t = t[room:]
+        used += (1 if buf else 0) + len(label) + len(t)
+        buf.append(label + t)
     if buf:
         out.append((f"p.{first}~{last}" if first != last else f"p.{first}", "\n".join(buf)))
     return out
