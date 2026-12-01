@@ -179,6 +179,7 @@ export default function App() {
   // 결과가 나온 뒤에도 요약 방식을 바꾸면 같은 문서를 그 방식으로 다시 요약할 수 있다 (업로드 없이 IF-02 만)
   const doneMode = result?.summary?.mode ?? 'default'
   const modeChanged = job.stage === 'done' && summaryMode !== doneMode
+  const linkedDoc = job.stage === 'done' ? result : null
   const canSubmit = !busy && (!!file || job.docId !== undefined) && !shownFileError && (job.stage !== 'done' || modeChanged)
   const blockedReason = busy ? '처리 중입니다'
     : job.stage === 'done' && !modeChanged ? "이미 이 방식으로 요약했습니다. 요약 방식을 바꾸거나 '새 문서 요약'으로 새로 시작하세요"
@@ -211,12 +212,12 @@ export default function App() {
             <aside className="card preview-card">
               <PdfPreview key={previewFile ? `${previewFile.name}:${previewFile.size}:${previewFile.lastModified}` : 'none'}
                 file={previewFile} onInfo={converted ? undefined : setPreview}
-                onBlockHover={(block) => setHoveredBlock(block && result ? blockId(result.document_id, block) : null)}
-                onBlockClick={(block) => {
-                  if (!result || job.stage !== 'done') return
-                  setBlockNavigation({ id: blockId(result.document_id, block) })
+                // 결과가 화면에 있을 때만 블록을 원문과 잇는다 (다시 요약하는 중에는 눌러도 갈 곳이 없음)
+                onBlockHover={linkedDoc ? (block) => setHoveredBlock(block ? blockId(linkedDoc.document_id, block) : null) : undefined}
+                onBlockClick={linkedDoc ? (block) => {
+                  setBlockNavigation({ id: blockId(linkedDoc.document_id, block) })
                   setResultTab('keywords')
-                }}
+                } : undefined}
                 overlayPages={result && previewFile && (previewFile.name === result.file_name || previewFile === converted) ? result.pages : null} />
             </aside>
             <Splitter width={shownPreviewW} min={PREVIEW_MIN} max={maxPreviewW} defaultWidth={autoPreviewW} onChange={changePreviewW} />
