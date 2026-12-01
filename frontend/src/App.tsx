@@ -51,6 +51,7 @@ export default function App() {
   const [hoveredBlock, setHoveredBlock] = useState<string | null>(null)
   const [blockNavigation, setBlockNavigation] = useState<{ id: string } | null>(null)
   const [toast, setToast] = useState<string | null>(null)
+  const clearBlockLink = () => { setBlockNavigation(null); setHoveredBlock(null) }
   const [previewW, setPreviewW] = useState(savedPreviewWidth)
   const [maxPreviewW, setMaxPreviewW] = useState(900)
   const [workspaceW, setWorkspaceW] = useState(0)
@@ -92,6 +93,7 @@ export default function App() {
   const chooseFile = (f: File) => {
     // 고르는 즉시 형식·크기 검사 (MSG-01/02). HWP 는 서버에 변환기가 없으면 미리 막는다
     const err = checkFile(f, allowed, maxMb) ?? (isHwp(f) && cfg?.hwp?.available === false ? HWP_UNAVAILABLE : null)
+    clearBlockLink()
     setFileError(err)
     setFile(err ? null : f)
     setConverted(null)
@@ -104,6 +106,7 @@ export default function App() {
   const run = async (summaryOnly: boolean) => {
     let docId = summaryOnly ? job.docId : undefined
     const startedAt = Date.now()
+    clearBlockLink()                                       // 같은 문서를 다시 요약해도 예전 블록 강조·이동이 남지 않게
     try {
       if (docId === undefined) {
         if (!file) return
@@ -142,14 +145,14 @@ export default function App() {
   }
 
   const reset = () => {
-    setBlockNavigation(null); setHoveredBlock(null)
+    clearBlockLink()
     setFile(null); setConverted(null); setFileError(null); setResult(null); setJob({ stage: 'idle' }); setResultTab('summary')
   }
 
   /** 문서 목록에서 열기: 저장된 결과를 불러온다 (다시 요약하지 않음) */
   const openSaved = async (id: number, name: string) => {
     setTab('upload')
-    setBlockNavigation(null); setHoveredBlock(null)
+    clearBlockLink()
     setFileError(null)
     try {
       const detail = await api.detail(id)
@@ -235,7 +238,7 @@ export default function App() {
                     <button className={resultTab === 'summary' ? 'active' : ''} onClick={() => setResultTab('summary')}>요약</button>
                     <button className={resultTab === 'keywords' ? 'active' : ''} onClick={() => setResultTab('keywords')}>키워드</button>
                   </div>
-                  {resultTab === 'summary' ? <SummaryView doc={result} onNew={reset} /> : <KeywordView doc={result} activeBlock={hoveredBlock} blockNavigation={blockNavigation} />}
+                  {resultTab === 'summary' ? <SummaryView doc={result} onNew={reset} /> : <KeywordView doc={result} activeBlock={hoveredBlock} blockNavigation={blockNavigation} onNavigated={() => setBlockNavigation(null)} />}
                 </>
               )}
             </main>

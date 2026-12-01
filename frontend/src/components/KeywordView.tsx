@@ -12,10 +12,12 @@ function scrollIntoPane(box: HTMLElement, target: HTMLElement) {
   box.scrollTo({ top: Math.max(0, top - box.clientHeight / 3), behavior: 'smooth' })
 }
 
-export function KeywordView({ doc, activeBlock, blockNavigation }: {
+export function KeywordView({ doc, activeBlock, blockNavigation, onNavigated }: {
   doc: DocumentDetail
   activeBlock?: string | null
+  /** PDF 블록 클릭으로 들어온 이동 요청 — 한 번 스크롤하면 onNavigated 로 비운다 (탭을 다시 열 때 또 이동하지 않게) */
   blockNavigation?: { id: string } | null
+  onNavigated?: () => void
 }) {
   const [selected, setSelected] = useState<number | null>(null)
   // 키워드가 많거나 폭이 좁으면 두 줄까지만 보이고 '모두 보기'로 펼친다 (원문·요약문이 밀려 내려가지 않게)
@@ -37,7 +39,8 @@ export function KeywordView({ doc, activeBlock, blockNavigation }: {
     if (!box || !blockNavigation) return
     const target = box.querySelector<HTMLElement>(`[data-block-id="${CSS.escape(blockNavigation.id)}"]`)
     if (target) scrollIntoPane(box, target)
-  }, [blockNavigation, doc.document_id])
+    onNavigated?.()
+  }, [blockNavigation, onNavigated])
   const colors = useMemo(() => categoryColors(doc.keywords), [doc.keywords])
   const s = doc.summary!
 
