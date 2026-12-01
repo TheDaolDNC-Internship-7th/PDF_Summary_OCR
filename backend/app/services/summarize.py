@@ -108,7 +108,7 @@ def _clean(d: dict) -> dict:
             kws.append({"word": w, "category": s(k.get("category")) or "기타"})
     if not s(d.get("overview")) or not points:
         raise ValueError("요약 필드가 비어 있음")
-    return {"overview": s(d.get("overview")), "key_points": points, "conclusion": s(d.get("conclusion")),
+    return {"overview": s(d.get("overview")), "key_points": points, "conclusion": "",   # 결론 항목은 없앴다(모델이 채워도 버림)
             "keywords": kws}
 
 

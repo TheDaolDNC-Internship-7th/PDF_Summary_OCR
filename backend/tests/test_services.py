@@ -28,6 +28,7 @@ def test_clean_dedupes_keywords_and_requires_fields():
     d = _clean({"overview": " 개요 ", "key_points": [{"title": "t", "description": "d"}], "conclusion": "c",
                 "keywords": [{"word": "AI", "category": "기술"}, {"word": "ai", "category": "x"}, {"word": ""}]})
     assert d["overview"] == "개요" and [k["word"] for k in d["keywords"]] == ["AI"]
+    assert d["conclusion"] == ""                                      # 모델이 결론을 채워도 버린다
     try:
         _clean({"overview": "", "key_points": []})
         raise AssertionError("빈 요약은 실패해야 함")
