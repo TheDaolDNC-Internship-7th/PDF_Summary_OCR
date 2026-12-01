@@ -45,9 +45,9 @@ export function KeywordView({ doc }: { doc: DocumentDetail }) {
   const marker = (kw: number) => (
     <button className="kw-no" onClick={() => jump(kw)} title="원문의 해당 위치로 이동">{kw + 1}</button>
   )
-  // 원문(페이지 순)과 요약문(개요 → 핵심 내용 → 결론 순)에서 각 키워드가 처음 나오는 조각
+  // 원문(페이지 순)과 요약문(한눈에 보기 → 주요 내용 순)에서 각 키워드가 처음 나오는 조각
   const origFirsts = useMemo(() => firstOccurrences(doc.pages.map((p) => p.text), doc.keywords), [doc])
-  const sumTexts = [s.overview, ...s.key_points.flatMap((p) => [p.title, p.description]), s.conclusion]
+  const sumTexts = [s.overview, ...s.key_points.flatMap((p) => [p.title, p.description])]
   const sumFirsts = firstOccurrences(sumTexts, doc.keywords)
   const kp = (i: number, part: 0 | 1) => sumFirsts[1 + i * 2 + part]
 
@@ -101,9 +101,9 @@ export function KeywordView({ doc }: { doc: DocumentDetail }) {
         <div className="pane">
           <div className="pane-title">요약문</div>
           <div className="pane-body">
-            <h4>개요</h4>
+            <h4>한눈에 보기</h4>
             <p><Highlighted text={s.overview} keywords={doc.keywords} colors={colors} selected={selected} afterFirst={marker} firsts={sumFirsts[0]} /></p>
-            <h4>핵심 내용</h4>
+            <h4>주요 내용</h4>
             <ol className="points">
               {s.key_points.map((p, i) => (
                 <li key={i}>
@@ -113,8 +113,6 @@ export function KeywordView({ doc }: { doc: DocumentDetail }) {
                 </li>
               ))}
             </ol>
-            <h4>결론</h4>
-            <p><Highlighted text={s.conclusion} keywords={doc.keywords} colors={colors} selected={selected} afterFirst={marker} firsts={sumFirsts[sumFirsts.length - 1]} /></p>
             <div className="muted small">번호를 누르면 원문의 해당 위치로 이동합니다.</div>
           </div>
         </div>
