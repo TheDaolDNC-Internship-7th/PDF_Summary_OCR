@@ -28,7 +28,7 @@ extract:
   max_side: 1600             # OCR 이미지 최대 변(px)
   broken_text_ratio: 0.1     # 텍스트 레이어 중 깨진 문자(�·사용자 정의 영역) 비율이 이보다 크면 그 쪽은 OCR
   image_ocr:                 # 글자가 있는 쪽 안의 그림(그래프·캡처)만 영역 OCR — PDF 구조 분석, 모델 불필요
-    enabled: false           # 기본은 끔 (그래프가 많으면 느림). 화면의 '그림 속 글자도 읽기' 로 문서마다 켬
+    enabled: true            # 기본 켬 (v0.16 — 화면 선택 제거). 그래프가 많은 문서는 느려질 수 있음. API 는 image_ocr 폼 값으로 문서마다 끌 수 있음
     min_area_ratio: 0.02     # 쪽 넓이의 2% 미만 이미지는 로고·아이콘으로 보고 제외
     min_side_pt: 40          # 짧은 변이 이보다 작으면 제외
     repeat_pages: 3          # 이만큼 이상 쪽에 나오는 같은 이미지는 머리말·로고로 보고 제외
@@ -91,19 +91,13 @@ ai:
     system: "이미지에서 확실하게 읽히는 글자만 옮겨 적어라. 흐릿하거나 잘리거나 작은 글자는 만들지 말고 건너뛰어라. 없는 값을 지어내지 마라."
     options: {temperature: 0, max_tokens: 4096}
 
-  # 요약·키워드 LLM (FR-07: local / openai 중 선택)
+  # 요약·키워드 LLM — 로컬 모델만 (v0.16 팀 결정으로 ChatGPT 선택 제거)
   llm:
     local:
       name: gemma-4-e2b:UD-Q4_K_XL
       gguf: hf://unsloth/gemma-4-E2B-it-GGUF/gemma-4-E2B-it-UD-Q4_K_XL.gguf
       think: false
       options: {temperature: 0.2, max_tokens: 3072}   # 자세한 분석형 요약 (입력 조각 6000자 + 출력이 ctx 8192 안에)
-    openai:                  # ChatGPT. OPENAI_API_KEY(.env)가 있어야 화면에서 선택 가능
-      name: gpt-4o-mini
-      backend: openai
-      model: gpt-4o-mini
-      base_url: https://api.openai.com/v1
-      options: {temperature: 0.2, max_tokens: 3072}
 
   # 유사 문서 검색용 임베딩 (FR-14)
   embedding:

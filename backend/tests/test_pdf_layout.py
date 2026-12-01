@@ -135,11 +135,11 @@ def test_extract_ocrs_only_regions_and_skips_blank():
     assert "[표]" not in pages[2]["text"] and pages[2]["text"].startswith("[본문] 본문 텍스트")
 
 
-def test_image_ocr_off_by_default():
+def test_image_ocr_can_be_turned_off():
     doc = pymupdf.open()
     _page(doc).insert_image(pymupdf.Rect(300, 200, 530, 330), stream=_png(430, 213))
     ai = CountingAI()
-    pages, *_ = extract.extract(doc.tobytes(), "pdf", ai, {})
+    pages, *_ = extract.extract(doc.tobytes(), "pdf", ai, {}, image_ocr=False)
     assert ai.calls == 0 and ai.figs == 0 and "[그림" not in pages[0]["text"]
 
 
@@ -150,14 +150,14 @@ def _chart_pdf() -> bytes:
 
 
 def test_upload_image_ocr_option(make_client):
-    """업로드 폼의 image_ocr 로 문서마다 켬 — 생략하면 설정 기본값(끔)."""
+    """그림 속 글자 읽기는 기본 켬 (v0.16, 화면 선택 제거) — 업로드 폼 image_ocr=false 로 문서마다 끌 수 있다."""
     import sys
     upload = sys.modules["conftest"].upload
     with make_client() as c:
-        off = upload(c, _chart_pdf(), "기본.pdf").json()
-        assert off["ocr_used"] is False and c.get("/api/config").json()["image_ocr_default"] is False
-        on = c.post("/api/documents", files={"file": ("켬.pdf", _chart_pdf(), "application/pdf")},
-                    data={"image_ocr": "true"}).json()
+        off = c.post("/api/documents", files={"file": ("끔.pdf", _chart_pdf(), "application/pdf")},
+                     data={"image_ocr": "false"}).json()
+        assert off["ocr_used"] is False and c.get("/api/config").json()["image_ocr_default"] is True
+        on = upload(c, _chart_pdf(), "기본.pdf").json()
         assert on["ocr_used"] is True and on["ocr_pages"] == [1]
         d = c.get(f"/api/documents/{on['document_id']}").json()
         assert "| 항목 A | 10 |" in d["text"]

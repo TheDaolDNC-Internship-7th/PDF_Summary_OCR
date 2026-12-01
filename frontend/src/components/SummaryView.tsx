@@ -4,8 +4,7 @@ import { api, toApiError } from '../api/client'
 import type { DocumentDetail } from '../api/types'
 import { docInfoLine } from '../lib/format'
 import { Highlighted } from './Highlighted'
-
-const pageRange = (a: number, b: number) => (a === b ? `p.${a}` : `p.${a}~${b}`)
+import { SectionPager } from './SectionPager'
 
 export function SummaryView({ doc, onNew }: { doc: DocumentDetail; onNew: () => void }) {
   const [busy, setBusy] = useState<'txt' | 'pdf' | null>(null)
@@ -39,20 +38,7 @@ export function SummaryView({ doc, onNew }: { doc: DocumentDetail; onNew: () => 
         <>
           <h3>구간별 요약 <span className="muted small">{s.sections?.length ? `${s.sections.length}개 구간` : ''}</span></h3>
           {s.sections?.length ? (
-            <ol className="sections">
-              {s.sections.map((sec, i) => (
-                <li key={i} className="section-item">
-                  <div className="section-head">
-                    <strong className="point-title">{sec.title}</strong>
-                    <span className="section-pages">{pageRange(sec.page_from, sec.page_to)}</span>
-                  </div>
-                  <p><Highlighted text={sec.summary} keywords={doc.keywords} mode="bold" /></p>
-                  {sec.key_points.length > 0 && (
-                    <ul>{sec.key_points.map((x, k) => <li key={k}><Highlighted text={x} keywords={doc.keywords} mode="bold" /></li>)}</ul>
-                  )}
-                </li>
-              ))}
-            </ol>
+            <SectionPager key={doc.document_id} sections={s.sections} keywords={doc.keywords} />
           ) : (
             <p className="muted">문서가 짧거나 나눌 만한 내용 구간을 찾지 못해 전체 요약만 만들었습니다.</p>
           )}

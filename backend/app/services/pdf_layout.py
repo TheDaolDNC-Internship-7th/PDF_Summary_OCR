@@ -40,7 +40,7 @@ def settings(cfg: dict, image_ocr: bool | None = None) -> dict:
     io = ex.get("image_ocr", {}) or {}
     return {
         "min_chars": int(ex.get("min_text_chars", 20)),
-        "image_ocr": bool(io.get("enabled", False)),            # 기본 끔 — 업로드 때 문서별로 켤 수 있음
+        "image_ocr": bool(io.get("enabled", True)),             # 기본 켬 (v0.16) — 업로드 폼 image_ocr=false 로 문서별로 끌 수 있음
         "min_area": float(io.get("min_area_ratio", 0.02)),      # 쪽 넓이 대비 (2%)
         "min_side": float(io.get("min_side_pt", 40)),            # 짧은 변 최소 (pt)
         "repeat_pages": int(io.get("repeat_pages", 3)),          # 이만큼 이상 쪽에 같은 이미지 → 머리말·로고로 보고 제외

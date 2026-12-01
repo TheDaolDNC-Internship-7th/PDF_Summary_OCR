@@ -79,7 +79,7 @@ def _upload_events(ai, cfg: dict, data: bytes, name: str, kind: str, image_ocr):
 
 @router.post("", response_model=UploadResponse, summary="IF-01 업로드 및 텍스트·OCR 추출")
 def upload(request: Request, file: UploadFile = File(...),
-           image_ocr: bool | None = Form(None, description="글자가 있는 쪽의 그림(그래프·캡처)도 읽기 (느림). 생략하면 설정 기본값"),
+           image_ocr: bool | None = Form(None, description="글자가 있는 쪽의 그림(그래프·캡처)도 읽기. 생략하면 설정 기본값(켬) — false 로 문서마다 끌 수 있음"),
            stream: bool = Query(False, description="1 이면 진행 상황을 NDJSON 줄로 보내고 마지막 줄에 결과 (화면 진행 막대용)")):
     cfg = config.get()
     data = file.file.read()

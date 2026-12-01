@@ -29,11 +29,10 @@ def test_unavailable_models_raise_msg04():
         ai.chat("local", "s", "p")
 
 
-def test_openai_needs_key(monkeypatch):
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-    ai = make({})
-    assert ai.status()["llm"]["openai"] == {"name": "gpt-4o-mini", "available": False,
-                                            "reason": "OPENAI_API_KEY 가 설정되지 않음 (.env)"}
+def test_only_local_llm():
+    """ChatGPT 제거 (v0.16): 설정에 다른 LLM 이 남아 있어도 로컬 모델만 쓴다."""
+    ai = make({"llm": {"openai": {"name": "gpt-4o-mini", "backend": "openai", "model": "gpt-4o-mini"}}})
+    assert list(ai.status()["llm"]) == ["local"]
 
 
 def test_relative_server_path_resolved_from_backend_dir():

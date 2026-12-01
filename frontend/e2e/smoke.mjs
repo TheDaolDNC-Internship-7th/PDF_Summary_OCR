@@ -16,7 +16,7 @@ const CHROME = process.env.CHROME_PATH ?? {
 
 fs.mkdirSync(OUT, { recursive: true })
 const results = []
-let imageOcrSent = false
+let imageOcrField = null
 let streamUsed = false
 const UPLOAD_URL = /\/api\/documents(\?[^/]*)?$/      // IF-01 (진행 스트리밍이면 ?stream=1)
 const check = (name, ok, extra = '') => { results.push({ name, ok }); console.log(`${ok ? '✓' : '✗'} ${name}${extra ? ` — ${extra}` : ''}`) }
@@ -74,10 +74,11 @@ try {
   await page.locator('.preview-main .preview-big').waitFor()
   check('새로고침 후에도 폭 유지', Math.abs((await card.boundingBox()).width - w1) < 4)
   await page.locator('.splitter').dblclick()
-  check('더블클릭 → 기본 폭', Math.abs((await card.boundingBox()).width - 380) < 4)
+  check('더블클릭 → 기본 폭(화면 폭의 30%)', Math.abs((await card.boundingBox()).width - w0) < 4, `${Math.round(w0)}px`)
   await page.locator('.splitter').focus()
   await page.keyboard.press('ArrowRight')
-  check('키보드 → 로 조절', Math.abs((await card.boundingBox()).width - 420) < 4)
+  check('키보드 → 로 조절', Math.abs((await card.boundingBox()).width - (w0 + 40)) < 4)
+  await page.locator('.splitter').dblclick()                    // 다시 자동 폭 (저장값 지움)
 
   // +돋보기 → 확대 팝업
   await page.locator('.zoom-btn').click()
@@ -96,24 +97,15 @@ try {
   await page.keyboard.press('Escape')
   check('Esc → 팝업 닫힘', (await page.getByRole('dialog').count()) === 0)
 
-  // '그림 속 글자도 읽기 (느림)' — 기본 끔, 켜면 업로드 요청에 image_ocr=true
-  const imgOcr = page.getByLabel(/그림 속 글자도 읽기/)
-  check('그림 속 글자 읽기: 기본 꺼짐', !(await imgOcr.isChecked()))
-  await imgOcr.check()
+  // v0.16: 요약 모델 선택(ChatGPT)·'그림 속 글자도 읽기' 선택은 화면에서 없앰 — 로컬 모델만, 그림 읽기는 서버 기본값(켬)
+  check('모델 선택(ChatGPT) 없음', (await page.getByLabel('ChatGPT').count()) === 0 && (await page.getByText('ChatGPT').count()) === 0)
+  check('그림 속 글자 읽기 체크박스 없음', (await page.getByLabel(/그림 속 글자도 읽기/).count()) === 0)
   page.on('request', (req) => {
-    if (UPLOAD_URL.test(req.url()) && req.method() === 'POST' && !imageOcrSent) {
-      imageOcrSent = (req.postData() ?? '').includes('name="image_ocr"\r\n\r\ntrue')
+    if (UPLOAD_URL.test(req.url()) && req.method() === 'POST' && imageOcrField === null) {
+      imageOcrField = (req.postData() ?? '').includes('name="image_ocr"')
       streamUsed = req.url().includes('stream=1')
     }
   })
-
-  // ChatGPT 선택 시 MSG-07 (가짜 모드에서는 선택 가능)
-  const gpt = page.getByLabel('ChatGPT')
-  if (await gpt.isEnabled()) {
-    await gpt.check()
-    check('MSG-07 외부 전송 안내', await page.getByText('외부 AI 서비스로 전송').isVisible())
-    await page.getByLabel(/로컬 모델/).check()
-  }
 
   // 요약 실패 1회 → 오류 → 다시 시도(요약만 재호출)
   let summaryCalls = 0, uploadCalls = 0
@@ -137,7 +129,7 @@ try {
   // 실패 후 '요약하기'를 눌러도 업로드는 다시 하지 않는다 (모델을 바꿔 재시도하는 경우)
   await page.getByRole('button', { name: '요약하기' }).last().click()
   await page.getByText('개요', { exact: true }).waitFor()
-  check('켠 상태로 업로드 → image_ocr=true 전송', imageOcrSent)
+  check('업로드에 image_ocr 를 보내지 않음 (서버 기본값 켬)', imageOcrField === false)
   check('업로드는 진행 스트리밍(?stream=1)', streamUsed)
   check('다시 시도는 요약(IF-02)만 재호출', uploadCalls === 1 && summaryCalls === 2, `upload=${uploadCalls} summary=${summaryCalls}`)
   check('MSG-08 완료 안내', await page.getByText('요약이 완료되었습니다').isVisible())
@@ -262,11 +254,42 @@ try {
   await page.getByRole('button', { name: '요약하기' }).last().click()
   await page.getByText('개요', { exact: true }).waitFor({ timeout: 60000 })
   check('구간별: 요청에 mode=sections', modeSent === 'sections', String(modeSent))
-  const nSections = await page.locator('.section-item').count()
-  check('구간별: 구간 요약 2개 이상 + 쪽 범위', nSections >= 2 && /^p\.\d+/.test(await page.locator('.section-pages').first().innerText()),
-    `${nSections}개`)
+  const nSections = await page.locator('.section-no').count()
+  check('구간별: 번호 2개 이상 + 한 번에 한 구간', nSections >= 2 && (await page.locator('.section-card').count()) === 1, `${nSections}개`)
+  const firstTitle = await page.locator('.section-title').innerText()
+  const firstPages = await page.locator('.section-card .section-pages').innerText()
+  await page.locator('.section-no').nth(1).click()
+  check('구간별: 2번 → 다른 구간·쪽 범위', (await page.locator('.section-no.active').innerText()) === '2'
+    && (await page.locator('.section-card .section-pages').innerText()) !== firstPages, `${firstTitle} → ${await page.locator('.section-title').innerText()}`)
+  await page.getByRole('button', { name: '다음 구간' }).click()
+  check('구간별: 다음 › → 3번', (await page.locator('.section-no.active').innerText()) === (nSections >= 3 ? '3' : '2'))
   await shot(page, '12-sections')
+  // 넓은 화면: 최대 폭 제한 없이 좌우 여백만 조금
+  await page.evaluate(() => localStorage.removeItem('pdfbrief.previewWidth'))   // 직접 조절한 폭이 없을 때 기준
+  await page.setViewportSize({ width: 2560, height: 1200 })
+  await page.waitForTimeout(300)                                  // ResizeObserver → 다시 그리기
+  const appBox = await page.locator('.app').boundingBox()
+  check('넓은 화면(2560px): 좌우 여백 30px 이하', appBox.x <= 1 && appBox.width >= 2560 - 2, `x=${appBox.x} w=${appBox.width}`)
+  const resBox = await page.locator('.result-card').boundingBox()
+  const prevW = (await page.locator('.preview-card').boundingBox()).width
+  check('넓은 화면: 미리보기도 화면 폭에 맞춰 커짐', prevW > 600, `${Math.round(prevW)}px`)
+  check('넓은 화면: 결과 영역이 오른쪽 끝까지', 2560 - (resBox.x + resBox.width) <= 30, `오른쪽 여백 ${Math.round(2560 - resBox.x - resBox.width)}px`)
+  await shot(page, '13-wide')
+  await page.setViewportSize({ width: 1400, height: 900 })
+  // 결과가 나온 뒤: 같은 방식이면 요약하기 비활성, 방식을 바꾸면 다시 활성 → 업로드 없이 요약만 다시
+  const submitBtn = page.getByRole('button', { name: '요약하기' }).last()
+  check('결과 후 같은 방식 → 요약하기 비활성', await submitBtn.isDisabled())
   await page.getByLabel('기본', { exact: true }).check()
+  check('결과 후 방식 변경 → 요약하기 활성', await submitBtn.isEnabled())
+  const uploadsBefore = uploadCalls
+  const [req] = await Promise.all([page.waitForRequest('**/api/documents/*/summary'), submitBtn.click()])
+  modeSent = req.postDataJSON()?.mode ?? null
+  await page.waitForResponse((r) => r.url().includes('/api/documents/') && r.request().method() === 'GET' && /\/documents\/\d+$/.test(r.url()))
+  await page.locator('.result-tabs').waitFor()
+  check('방식 바꿔 다시 요약: mode=default, 업로드 없음, 구간 요약 사라짐',
+    modeSent === 'default' && uploadCalls === uploadsBefore && (await page.getByText('구간별 요약').count()) === 0,
+    `mode=${modeSent} upload ${uploadsBefore}→${uploadCalls}`)
+  check('다시 요약 후 요약하기 비활성', await submitBtn.isDisabled())
   await page.getByRole('button', { name: '새 문서 요약' }).click()
   // 긴 문서 (LONG_PDF 가 있을 때만): 썸네일 전 쪽, 원문 마지막 쪽까지 (DF-02)
   if (process.env.LONG_PDF) {

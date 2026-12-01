@@ -1,6 +1,6 @@
 """AI 모델 계층: OCR · 요약 LLM · 임베딩.
 
-- LocalAI : llama.cpp llama-server 를 자동 실행 (bench 의 model_bench 모듈 재사용). ChatGPT 도 같은 OpenAI 호환 경로로 호출.
+- LocalAI : llama.cpp llama-server 를 자동 실행 (bench 의 model_bench 모듈 재사용). 요약 LLM 은 로컬 모델만 (v0.16 ChatGPT 제거).
 - FakeAI  : 모델 없이 결정적인 응답. 화면/API 개발과 자동 테스트용 (config ai.mode: fake 또는 PDFBRIEF_FAKE_AI=1).
 
 모든 모델 호출은 한 번에 하나씩 (llama-server -np 1, 메모리 절약) — 내부 lock 으로 직렬화한다.
@@ -53,6 +53,7 @@ class AIService:
 
 
 def normalize_llm(llm: str) -> str:
+    """요구사항 정의서 표기 'ollama' 는 로컬 모델과 같다."""
     return "local" if llm in ("local", "ollama") else llm
 
 
@@ -75,9 +76,7 @@ class LocalAI(AIService):
         self.lock = threading.Lock()
         self.ocr_specs = [self._spec(m) for m in ai.get("ocr") or []]
         llm = ai.get("llm") or {}
-        self.llm_specs = {k: self._spec(v) for k, v in llm.items()}
-        if "openai" in self.llm_specs:
-            self.llm_specs["openai"].api_key = config.openai_key()
+        self.llm_specs = {k: self._spec(v) for k, v in llm.items() if k == "local"}   # 로컬 모델만 (외부 API 사용 안 함)
         self.embed_spec = self._spec(ai["embedding"]) if ai.get("embedding") else None
         self.figure_spec = self._spec(ai["figure"]) if ai.get("figure") else None
 
@@ -92,8 +91,6 @@ class LocalAI(AIService):
         return Client(spec, timeout=self.timeout)
 
     def _available(self, spec) -> tuple[bool, str]:
-        if spec.backend == "openai" and "api.openai.com" in (spec.base_url or ""):
-            return (True, "ok") if spec.api_key else (False, "OPENAI_API_KEY 가 설정되지 않음 (.env)")
         return self._client(spec).available()
 
     def _call(self, what: str, spec, fn):
@@ -244,8 +241,7 @@ class FakeAI(AIService):
     def status(self) -> dict:
         ok = {"available": True, "reason": None}
         return {"mode": self.mode, "ocr": [{"name": "fake-ocr", **ok}],
-                "llm": {"local": {"name": "fake-llm", **ok},
-                        "openai": {"name": "fake-llm (ChatGPT 대용)", **ok}},
+                "llm": {"local": {"name": "fake-llm", **ok}},
                 "embedding": {"name": "fake-embed", **ok}, "figure": {"name": "fake-figure", **ok}}
 
 

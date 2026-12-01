@@ -19,7 +19,7 @@ SummaryMode = Literal["default", "sections"]
 
 
 class SummaryRequest(BaseModel):                 # IF-02
-    llm: Literal["local", "ollama", "openai"] = "local"   # ollama 는 local 의 별칭(요구사항 정의서 표기 호환)
+    llm: Literal["local", "ollama"] = "local"   # 로컬 모델만 (v0.16 ChatGPT 제거). ollama 는 local 의 별칭(요구사항 정의서 표기 호환)
     mode: SummaryMode = Field("default", description="default: 전체 요약 1개 (기존) · sections: 내용 구간별 요약 + 전체 요약")
 
 

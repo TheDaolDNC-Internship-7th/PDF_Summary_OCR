@@ -2,7 +2,7 @@
 //                              SCR-05 문서 목록 → 저장된 결과 열기(다시 요약하지 않음)
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ApiError, api, toApiError } from './api/client'
-import type { ClientConfig, DocumentDetail, LlmChoice, SummaryMode } from './api/types'
+import type { ClientConfig, DocumentDetail, SummaryMode } from './api/types'
 import type { ExtractProgress } from './lib/progress'
 import { DocumentList } from './components/DocumentList'
 import { Header, type Tab } from './components/Header'
@@ -22,9 +22,11 @@ const PREVIEW_MIN = 240
 const RESULT_MIN = 420            // 오른쪽 결과 영역 최소 폭
 const PREVIEW_KEY = 'pdfbrief.previewWidth'
 
-function savedPreviewWidth(): number {
+const PREVIEW_AUTO_RATIO = 0.3    // 직접 조절하지 않았으면 작업 영역 폭의 30% (큰 모니터에서 미리보기도 커짐)
+
+function savedPreviewWidth(): number | null {
   const v = Number(localStorage.getItem(PREVIEW_KEY))
-  return Number.isFinite(v) && v >= PREVIEW_MIN ? v : PREVIEW_DEFAULT
+  return Number.isFinite(v) && v >= PREVIEW_MIN ? v : null
 }
 
 type Job =
@@ -41,30 +43,38 @@ export default function App() {
   const [fileError, setFileError] = useState<string | null>(null)
   const [preview, setPreview] = useState({ pages: 1, needsOcr: false })
   const [converted, setConverted] = useState<File | null>(null)   // HWP 를 변환한 PDF (업로드 후 미리보기용)
-  const [llm, setLlm] = useState<LlmChoice>('local')
   const [summaryMode, setSummaryMode] = useState<SummaryMode>('default')       // 요약 방식: 기본 / 구간별
-  const [imageOcrChoice, setImageOcr] = useState<boolean | null>(null)     // 사용자가 바꾸기 전엔 서버 기본값
   const [job, setJob] = useState<Job>({ stage: 'idle' })
   const [result, setResult] = useState<DocumentDetail | null>(null)
   const [resultTab, setResultTab] = useState<'summary' | 'keywords'>('summary')
   const [toast, setToast] = useState<string | null>(null)
   const [previewW, setPreviewW] = useState(savedPreviewWidth)
   const [maxPreviewW, setMaxPreviewW] = useState(900)
+  const [workspaceW, setWorkspaceW] = useState(0)
   const workspace = useRef<HTMLDivElement>(null)
 
   // 창 크기에 따라 미리보기 최대 폭 = 작업 영역 - 결과 영역 최소 폭
   useEffect(() => {
     const el = workspace.current
     if (!el) return
-    const ro = new ResizeObserver(() => setMaxPreviewW(Math.max(PREVIEW_MIN, el.clientWidth - RESULT_MIN - 16)))
+    const ro = new ResizeObserver(() => {
+      setMaxPreviewW(Math.max(PREVIEW_MIN, el.clientWidth - RESULT_MIN - 16))
+      setWorkspaceW(el.clientWidth)
+    })
     ro.observe(el)
     return () => ro.disconnect()
   }, [tab])
+  const autoPreviewW = Math.max(PREVIEW_DEFAULT, Math.round(workspaceW * PREVIEW_AUTO_RATIO))
   const changePreviewW = (w: number) => {
+    if (w === autoPreviewW) {                          // 더블클릭(기본 폭) → 다시 화면 폭에 맞춰 자동
+      setPreviewW(null)
+      localStorage.removeItem(PREVIEW_KEY)
+      return
+    }
     setPreviewW(w)
     localStorage.setItem(PREVIEW_KEY, String(w))
   }
-  const shownPreviewW = Math.min(previewW, maxPreviewW)
+  const shownPreviewW = Math.min(previewW ?? autoPreviewW, maxPreviewW)
 
   const loadConfig = useCallback(() => {
     api.config().then((c) => { setCfg(c); setCfgError(null) }).catch((e) => setCfgError(toApiError(e).message))
@@ -96,7 +106,6 @@ export default function App() {
         if (!file) return
         setJob({ stage: 'uploading', uploadPct: 0, startedAt })
         const up = await api.upload(file, {
-          imageOcr,
           timeoutMs: (timeoutS * Math.max(1, preview.pages) + 60) * 1000,
           onProgress: (pct) => setJob((j) => (j.stage === 'uploading' ? { ...j, uploadPct: pct } : j)),
           onUploaded: () => setJob((j) => (j.stage === 'uploading' ? { ...j, stage: 'extracting' } : j)),
@@ -111,7 +120,7 @@ export default function App() {
       const id = docId
       setJob({ stage: 'summarizing', docId: id, uploadPct: 100, startedAt })
       // 구간별은 구간마다 LLM 을 한 번 더 부르므로 (최대 8구간 + 전체) 제한 시간을 늘린다
-      await api.summarize(id, llm, { mode: summaryMode, timeoutMs: (timeoutS * (summaryMode === 'sections' ? 10 : 3) + 60) * 1000 })
+      await api.summarize(id, { mode: summaryMode, timeoutMs: (timeoutS * (summaryMode === 'sections' ? 10 : 3) + 60) * 1000 })
       const detail = await api.detail(id)
       setResult(detail)
       setResultTab('summary')
@@ -140,6 +149,7 @@ export default function App() {
     try {
       const detail = await api.detail(id)
       setResult(detail.summary ? detail : null)
+      if (detail.summary) setSummaryMode(detail.summary.mode ?? 'default')    // 저장된 결과의 요약 방식으로 맞춤
       setJob(detail.summary ? { stage: 'done', docId: id } : { stage: 'idle', docId: id })
       setResultTab('summary')
       // 원본 미리보기 (HWP 는 백엔드가 변환 PDF 를 준다). 실패해도 결과는 보임
@@ -150,7 +160,6 @@ export default function App() {
     }
   }
 
-  const imageOcr = imageOcrChoice ?? cfg?.image_ocr_default ?? false
   const previewFile = converted ?? file
   // PDF 는 미리보기에서 쪽수를 알 수 있으므로 상한을 넘으면 올리기 전에 알린다 (HWP 는 변환 후 서버가 알림)
   const maxPages = cfg?.max_pages ?? 300
@@ -159,8 +168,12 @@ export default function App() {
   const shownFileError = fileError ?? pageLimitError
   const extractKind: ExtractKind = file && isHwp(file) ? 'hwp' : preview.needsOcr ? 'ocr' : 'text'
 
-  const canSubmit = !busy && (!!file || job.docId !== undefined) && !shownFileError && job.stage !== 'done'
-  const blockedReason = busy ? '처리 중입니다' : job.stage === 'done' ? "이미 요약했습니다. '새 문서 요약'으로 새로 시작하세요"
+  // 결과가 나온 뒤에도 요약 방식을 바꾸면 같은 문서를 그 방식으로 다시 요약할 수 있다 (업로드 없이 IF-02 만)
+  const doneMode = result?.summary?.mode ?? 'default'
+  const modeChanged = job.stage === 'done' && summaryMode !== doneMode
+  const canSubmit = !busy && (!!file || job.docId !== undefined) && !shownFileError && (job.stage !== 'done' || modeChanged)
+  const blockedReason = busy ? '처리 중입니다'
+    : job.stage === 'done' && !modeChanged ? "이미 이 방식으로 요약했습니다. 요약 방식을 바꾸거나 '새 문서 요약'으로 새로 시작하세요"
     : !file && job.docId === undefined ? '파일을 먼저 선택하세요' : shownFileError ? '선택한 파일을 사용할 수 없습니다' : null
 
   return (
@@ -178,12 +191,13 @@ export default function App() {
       ) : (
         <>
           <UploadCard
-            file={file} fileError={shownFileError} accept={allowed} llm={llm} llmStates={cfg?.ai.llm ?? null}
+            file={file} fileError={shownFileError} accept={allowed}
             busy={busy} canSubmit={canSubmit} submitBlockedReason={blockedReason}
-            onFile={chooseFile} onLlm={setLlm} imageOcr={imageOcr} onImageOcr={setImageOcr}
+            onFile={chooseFile}
             summaryMode={summaryMode} onSummaryMode={setSummaryMode}
             // 업로드가 끝난 문서(목록에서 연 요약 전 문서, 요약 실패 후 모델을 바꾼 경우)는 요약(IF-02)만 다시
-            onSubmit={() => run(job.docId !== undefined && (job.stage === 'idle' || job.stage === 'error'))}
+            // 결과 화면에서 요약 방식만 바꾼 경우도 업로드 없이 요약만 다시
+            onSubmit={() => run(job.docId !== undefined && (job.stage === 'idle' || job.stage === 'error' || job.stage === 'done'))}
           />
           <div className="workspace" ref={workspace} style={{ gridTemplateColumns: `${shownPreviewW}px 16px minmax(0, 1fr)` }}>
             <aside className="card preview-card">
@@ -191,7 +205,7 @@ export default function App() {
                 file={previewFile} onInfo={converted ? undefined : setPreview}
                 overlayPages={result && previewFile && (previewFile.name === result.file_name || previewFile === converted) ? result.pages : null} />
             </aside>
-            <Splitter width={shownPreviewW} min={PREVIEW_MIN} max={maxPreviewW} defaultWidth={PREVIEW_DEFAULT} onChange={changePreviewW} />
+            <Splitter width={shownPreviewW} min={PREVIEW_MIN} max={maxPreviewW} defaultWidth={autoPreviewW} onChange={changePreviewW} />
             <main className="card result-card">
               {job.stage === 'idle' && !result && (
                 <div className="placeholder">
@@ -201,7 +215,7 @@ export default function App() {
               )}
               {(job.stage === 'uploading' || job.stage === 'extracting' || job.stage === 'summarizing') && (
                 <Processing stage={job.stage} uploadPct={job.uploadPct} extractKind={extractKind} startedAt={job.startedAt}
-                  imageOcr={imageOcr} progress={job.progress} summaryMode={summaryMode} />
+                  progress={job.progress} summaryMode={summaryMode} />
               )}
               {job.stage === 'error' && <ErrorState error={job.error} onRetry={() => run(job.docId !== undefined)} />}
               {job.stage === 'done' && result && (

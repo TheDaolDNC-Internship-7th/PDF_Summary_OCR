@@ -1,6 +1,5 @@
 // 백엔드 API 응답 형식 (요구사항 정의서 IF-01 ~ IF-06, backend/app/schemas.py 와 맞춘다)
 
-export type LlmChoice = 'local' | 'openai'
 
 export interface UploadResponse {            // IF-01
   document_id: number

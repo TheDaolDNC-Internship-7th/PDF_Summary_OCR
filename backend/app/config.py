@@ -94,6 +94,3 @@ def tls(cfg: dict | None = None) -> TLS:
         return resolve(v) if v else None
     return TLS(enabled, path("SSL_CERTFILE", "certfile"), path("SSL_KEYFILE", "keyfile"))
 
-
-def openai_key() -> str | None:
-    return os.environ.get("OPENAI_API_KEY") or None

@@ -1,6 +1,16 @@
 # DEVLOG.md
 
-## v0.15 (예정) — 2026-12-01 · 요약 방식 선택 (기본 / 구간별)
+## v0.16 (예정) — 2026-12-01 · UI 개선: 구간별 요약 번호 넘김 · 로컬 모델만 · 그림 속 글자 항상 읽기 · 넓은 화면 (ARCHITECTURE D20)
+- 구간별 요약: 통째 나열 → 1·2·3… 번호와 ‹ › 로 한 구간씩 카드 (`SectionPager`, '3 / 6 구간', 번호 툴팁에 제목·쪽 범위)
+- ChatGPT 제거 (화면·로직): 요약 모델 선택지·MSG-07 안내·모델 패널 항목, `OPENAI_API_KEY`(.env.example), config `ai.llm.openai`, `config.openai_key`,
+  LocalAI 키 확인. IF-02 `llm` 은 `local`/`ollama` 만 (`openai` 422). DB 제약은 이전 저장분 호환으로 유지
+- 그림 속 글자 읽기: 체크박스 제거, 기본 켬 (`extract.image_ocr.enabled: true`, 코드 기본값도). API 는 `image_ocr=false` 로 끌 수 있음
+- 넓은 화면: 최대 폭 1320px 제거 + 좌우 여백 `clamp(12px, 1.5vw, 28px)`, 미리보기 기본 폭 = 작업 영역의 30% (최소 380px, 더블클릭하면 다시 자동)
+- 결과 후 요약 방식 변경 → 요약하기 다시 활성: 같은 방식이면 비활성(이유 툴팁), 방식을 바꾸면 같은 문서를 업로드 없이 그 방식으로 다시 요약(IF-02 만).
+  목록에서 연 저장 결과는 요약 방식 라디오를 그 결과의 방식으로 맞춤
+- 확인: backend pytest 119, frontend 19 + tsc, 화면 스모크 56/56 (모델 선택·체크박스 없음, 구간 번호 이동, 2560px 여백·미리보기 폭, 방식 바꿔 다시 요약)
+
+## v0.15 — 2026-12-01 · 요약 방식 선택 (기본 / 구간별)
 - 요청: 문서가 길든 짧든 요약이 하나로만 나옴 → 내용 구간을 나눌 수 있으면 구간별로 요약. 요약 시작 전 옵션으로 선택 (ARCHITECTURE D19)
 - 백엔드
   - IF-02 요청 `mode: "default" | "sections"` (생략 = default, 기존과 동일). 응답·상세 `summary.mode`, `summary.sections[{title, page_from, page_to, summary, key_points[]}]`

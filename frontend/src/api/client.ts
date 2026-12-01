@@ -3,7 +3,7 @@ import axios, { AxiosError } from 'axios'
 import { newStreamState, pushText, type ExtractProgress } from '../lib/progress'
 import { MSG, type MsgId } from '../messages'
 import type {
-  ClientConfig, DocumentDetail, ListResponse, LlmChoice, SimilarResponse, SummaryMode, SummaryResponse, UploadResponse,
+  ClientConfig, DocumentDetail, ListResponse, SimilarResponse, SummaryMode, SummaryResponse, UploadResponse,
 } from './types'
 
 export const http = axios.create({ baseURL: '/api' })
@@ -58,10 +58,10 @@ export const api = {
 
   /** IF-01 업로드 및 텍스트·OCR 추출. onExtractProgress 를 주면 ?stream=1 로 받아 쪽·단계 진행을 알린다 (NDJSON) */
   upload: (file: File, opts: { onProgress?: (pct: number) => void; onUploaded?: () => void; timeoutMs?: number; signal?: AbortSignal;
-                              imageOcr?: boolean; onExtractProgress?: (p: ExtractProgress) => void }) => {
+                              onExtractProgress?: (p: ExtractProgress) => void }) => {
     const form = new FormData()
     form.append('file', file)
-    if (opts.imageOcr !== undefined) form.append('image_ocr', String(opts.imageOcr))   // 그림 속 글자도 읽기 (느림)
+    // 그림 속 글자 읽기는 서버 기본값(켬)을 따른다 (v0.16 화면 선택 제거)
     const onUploadProgress = (e: { loaded: number; total?: number }) => {
       const pct = e.total ? Math.round((e.loaded / e.total) * 100) : 0
       opts.onProgress?.(pct)
@@ -98,9 +98,9 @@ export const api = {
     })()
   },
 
-  /** IF-02 키워드 분류 및 요약. mode: 'sections' 이면 내용 구간별 요약도 만든다 */
-  summarize: (id: number, llm: LlmChoice, opts: { timeoutMs?: number; signal?: AbortSignal; mode?: SummaryMode } = {}) =>
-    call<SummaryResponse>(http.post(`/documents/${id}/summary`, { llm, mode: opts.mode ?? 'default' },
+  /** IF-02 키워드 분류 및 요약 (로컬 모델). mode: 'sections' 이면 내용 구간별 요약도 만든다 */
+  summarize: (id: number, opts: { timeoutMs?: number; signal?: AbortSignal; mode?: SummaryMode } = {}) =>
+    call<SummaryResponse>(http.post(`/documents/${id}/summary`, { llm: 'local', mode: opts.mode ?? 'default' },
       { timeout: opts.timeoutMs, signal: opts.signal })),
 
   /** IF-03 문서 목록·검색 */

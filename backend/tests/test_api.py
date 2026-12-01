@@ -70,6 +70,11 @@ def test_summary_accepts_ollama_alias(client, digital_pdf):
     assert client.post(f"/api/documents/{doc}/summary", json={"llm": "ollama"}).json()["llm"] == "local"
 
 
+def test_summary_rejects_openai(client, digital_pdf):              # v0.16: ChatGPT 제거
+    doc = upload(client, digital_pdf, "r.pdf").json()["document_id"]
+    assert client.post(f"/api/documents/{doc}/summary", json={"llm": "openai"}).status_code == 422
+
+
 def test_summary_404(client):
     r = client.post("/api/documents/999/summary", json={})
     assert r.status_code == 404

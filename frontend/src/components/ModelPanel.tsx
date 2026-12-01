@@ -21,8 +21,7 @@ function rows(cfg: ClientConfig): Row[] {
       note: '그래프·인포그래픽 속 글자·숫자' })
   }
   const llm = cfg.ai.llm
-  if (llm.local) out.push({ role: '요약 LLM', model: llm.local, status: llm.local.available ? 'active' : 'off', note: '로컬 모델(기본)' })
-  if (llm.openai) out.push({ role: '', model: llm.openai, status: llm.openai.available ? 'standby' : 'off', note: 'ChatGPT 선택 시' })
+  if (llm.local) out.push({ role: '요약 LLM', model: llm.local, status: llm.local.available ? 'active' : 'off', note: '로컬 모델' })
   if (cfg.ai.embedding) {
     out.push({ role: '임베딩', model: cfg.ai.embedding, status: cfg.ai.embedding.available ? 'active' : 'off', note: '유사 문서 검색' })
   }

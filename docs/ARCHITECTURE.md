@@ -9,11 +9,11 @@
 | HTTPS | 선택 (기본 끔). `HTTPS_ENABLED`·`SSL_CERTFILE`·`SSL_KEYFILE` (config.yaml `server` 보다 우선), 로컬 인증서는 mkcert. 프론트 프록시는 `API_URL=https://…` + `NODE_EXTRA_CA_CERTS`/`API_INSECURE` | D18 |
 | DB | **PostgreSQL 16 + pgvector 0.5+ · pg_trgm**, 드라이버 psycopg 3 (연결 풀). Docker `pgvector/pgvector:pg16`, 컨테이너 `pdfbrief-db`, 127.0.0.1:5432, 접속 정보 `.env` DATABASE_URL | D12 (D8 대체) |
 | 텍스트 추출 | PyMuPDF 텍스트 레이어 우선 + 쪽 구조 분석으로 OCR 대상 선정 → OCR 이 비운 그림은 그림 읽기 모델로 채움. 결과는 쪽마다 블록(제목·본문·표·그림, 읽기 순서, 표는 마크다운). HWP/HWPX 는 rhwp 로 PDF 변환 후 같은 경로 | D3, D13, D14, D15, D17 |
-| 모델 서빙 | **llama.cpp `llama-server`** (백엔드가 자동 기동/종료), GGUF. ChatGPT 는 OpenAI API(선택) | D6, D7 |
+| 모델 서빙 | **llama.cpp `llama-server`** (백엔드가 자동 기동/종료), GGUF. 외부 AI API 는 쓰지 않음 (v0.16 ChatGPT 제거) | D6, D7, D20 |
 | OCR 모델 | 1순위 Unlimited-OCR-2 Q6_K (패치 llama.cpp b11913) → 없으면 Gemma 4 E2B 비전 | 후보 (최종 선정 전) |
-| 그림 읽기 모델 | **Surya 2.5 Q8_0** (`ai.figure`, Datalab, `--special`) — OCR 이 비워 둔 그래프·인포그래픽 블록과 '그림 속 글자도 읽기' 영역을 조각마다 1회 판독. 가중치 라이선스 확인 필요 | D17 (D15 의 Gemma 대체) |
+| 그림 읽기 모델 | **Surya 2.5 Q8_0** (`ai.figure`, Datalab, `--special`) — OCR 이 비워 둔 그래프·인포그래픽 블록과 본문 쪽의 그림 영역(기본 켬)을 조각마다 1회 판독. 가중치 라이선스 확인 필요 | D17 (D15 의 Gemma 대체) |
 | 임베딩 모델 | bge-m3 Q8_0 (1024차원) — **유사 문서 검색(FR-14)** 용 | 후보 |
-| 요약 LLM | Gemma 4 E2B-it UD-Q4_K_XL (thinking 끔) / ChatGPT gpt-4o-mini(선택) | 후보 |
+| 요약 LLM | Gemma 4 E2B-it UD-Q4_K_XL (thinking 끔) — 로컬 모델만 | 후보, D20 |
 | 모델 벤치 | `bench/` — uv, pytest, Streamlit, plotly, PyMuPDF, huggingface_hub | 구현 완료 (`BENCH_GUIDE.md`) |
 | 실행 환경 | 요구사항 NFR-03: **Windows 10, GPU 없음(CPU), RAM 16GB**. 개발: M1 Pro 16GB, GTX 1060 3GB | CPU 전용은 `extra_args: ["-ngl","0"]` |
 | 브라우저 | 최신 Chrome (데스크톱) | NFR-04 |
@@ -39,7 +39,7 @@ bench/       모델 선정용 단위 테스트·벤치마크 (backend 가 model_
                                                       ├─ services/search    청크 임베딩 · 유사 문서
                                                       ├─ services/export    .txt / .pdf(한글 폰트)
                                                       ├─ services/ai        LocalAI ─▶ model_bench.llamacpp ─▶ llama-server (OCR·LLM·임베딩, 동시 max_loaded 개)
-                                                      │                     └─ ChatGPT(OpenAI API, 선택) / FakeAI(개발·테스트)
+                                                      │                     └─ FakeAI(개발·테스트)
                                                       └─ db (psycopg 3 풀) ─▶ PostgreSQL 16 + pgvector (Docker, 127.0.0.1:5432)
 ```
 
@@ -58,7 +58,7 @@ bench/       모델 선정용 단위 테스트·벤치마크 (backend 가 model_
 |---|---|---|---|
 | documents | id BIGINT IDENTITY | file_name VARCHAR(255), stored_path TEXT UNIQUE, file_size INT >0, file_type ∈ {pdf,image}, page_count INT >0, ocr_used BOOL, ocr_model VARCHAR(100)?, extract_s NUMERIC(8,2)?, created_at TIMESTAMPTZ | created_at DESC, file_name trgm GIN |
 | pages | (document_id, page_no ≥1) | text TEXT ('[종류] 내용' 형식), source ∈ {text_layer, ocr}, blocks JSONB? ([{type, text, bbox 0~1000, rescued}], v0.14) | — |
-| summaries | document_id | overview TEXT, key_points JSONB(array), conclusion TEXT, mode ∈ {default, sections} (v0.15), sections JSONB(array, 기본 `[]`, v0.15), llm ∈ {local, openai}, llm_model VARCHAR(100), elapsed_s NUMERIC(8,2)?, created_at | — |
+| summaries | document_id | overview TEXT, key_points JSONB(array), conclusion TEXT, mode ∈ {default, sections} (v0.15), sections JSONB(array, 기본 `[]`, v0.15), llm ∈ {local, openai} (새 요약은 local 만, openai 는 이전 저장분), llm_model VARCHAR(100), elapsed_s NUMERIC(8,2)?, created_at | — |
 | keywords | (document_id, idx SMALLINT ≥0) | word VARCHAR(100), category VARCHAR(50), pages INTEGER[] | word·category trgm GIN, pages GIN |
 | chunks | (document_id, idx ≥0) | page_no INT, text TEXT, model VARCHAR(100), embedding VECTOR(1024) | model, embedding HNSW(cosine) |
 
@@ -153,7 +153,7 @@ documents 1─1..N pages · 1─0..1 summaries(다시 요약하면 덮어씀) ·
 - 배경: '글자 20자 이상 쪽은 OCR 안 함' 규칙은 본문이 있는 쪽의 그래프·캡처 속 글자를 놓치고, 빈 쪽은 OCR 로 낭비. 전부 OCR 은 너무 느림.
 - 참고: Datalab Marker (텍스트 레이어 우선 + 레이아웃 분석 후 필요한 블록만 OCR). 우리는 레이아웃 모델 대신 **PDF 내부 이미지 정보(PyMuPDF)** 로 판단 — 모델·라이선스 부담 없음.
 - 규칙: 위 DEVLOG v0.12 참고. 기준값은 `config.yaml extract.image_ocr` (min_area_ratio 2%, repeat_pages 3, covered_chars 20 …).
-- **그림 영역 OCR 은 기본 끔** (그래프 많은 통계 보고서는 89회 → 수 분 증가 추정). 화면 '그림 속 글자도 읽기 (느림)' = IF-01 폼 `image_ocr=true` 로 문서마다 켬.
+- ~~그림 영역 OCR 은 기본 끔~~ → **v0.16 부터 기본 켬, 화면 선택 제거** (D20). IF-01 폼 `image_ocr=false` 로 문서마다 끌 수 있음 (API 전용).
   빈 쪽 건너뛰기·띄어쓰기 복원·깨진 텍스트 레이어 감지는 항상 적용.
 - 띄어쓰기 복원: rhwp 는 공백 문자 없이 글자를 좌표에 찍음(단어 안 간격 ≤0, 단어 사이 ≈6pt@13pt) → 간격 > 글자 크기×0.25 이면 공백 삽입.
 - 한계: 통계 보고서처럼 그래프가 많은 문서는 그림 영역이 많아 느려짐. (인포그래픽 쪽이 소제목만 나오던 문제는 D15 로 해결)
@@ -215,6 +215,19 @@ documents 1─1..N pages · 1─0..1 summaries(다시 요약하면 덮어씀) ·
 - 비용: LLM 호출 = 구간 수 + 1 (최대 8 + 1). 화면 제한 시간도 구간별이면 늘림. 설정 `summary.sections.{min_chars, max_sections, key_points}`.
 - 저장: `summaries.mode`, `summaries.sections JSONB` (schema.sql ALTER 자동 적용, 기존 행은 default·`[]`). 다시 요약하면 방식째 덮어씀.
 - 표시: 요약 화면에 '구간별 요약' (제목 · 쪽 범위 · 2~3문장 · 요점), .txt/.pdf 다운로드에도 포함.
+
+### D20. 화면 단순화: 로컬 모델만 · 그림 속 글자 항상 읽기 · 넓은 화면 (2026-12-01 사용자 결정)
+- **ChatGPT 제거**: 요약 모델 선택(로컬/ChatGPT)과 OpenAI 경로를 없앰 — 화면 선택지, MSG-07 안내, `OPENAI_API_KEY`, config `ai.llm.openai`,
+  LocalAI 의 키 확인. IF-02 `llm` 은 `local`(`ollama` 별칭)만 받고 `openai` 는 422. 설정에 다른 LLM 이 남아 있어도 `local` 만 읽음.
+  DB `summaries.llm` 제약은 이전 저장분(`openai`) 호환을 위해 그대로 두고, 화면은 이전 요약을 'ChatGPT' 로 표시만 함.
+  bench 의 `openai` 백엔드(이미 떠 있는 OpenAI 호환 서버용)는 모델 비교 도구라 유지.
+- **그림 속 글자 읽기 기본 켬**: 체크박스 제거, `extract.image_ocr.enabled: true` (코드 기본값도 true). 그래프가 많은 문서는 느려질 수 있음.
+  화면은 `image_ocr` 를 보내지 않고 서버 기본값을 따름. API 로는 `image_ocr=false` 로 끌 수 있음.
+- **구간별 요약 페이지 넘김**: 구간을 통째로 나열하지 않고 1·2·3… 번호와 ‹ › 로 한 구간씩 카드로 보여 줌 (번호에 마우스를 올리면 제목·쪽 범위).
+- **넓은 화면**: `.app` 최대 폭(1320px) 제거, 좌우 여백 `clamp(12px, 1.5vw, 28px)`. 미리보기 칸은 직접 조절하지 않았으면 작업 영역 폭의 30%
+  (최소 380px) — 큰 모니터에서 미리보기도 커짐. 직접 끌어 조절하면 그 폭을 저장, 막대 더블클릭이면 다시 자동.
+- **결과 후 다시 요약**: 결과가 나오면 요약하기는 비활성이지만, 요약 방식을 결과와 다르게 바꾸면 다시 활성 → 같은 문서를 업로드 없이 IF-02 만 다시 호출
+  (D9 의 '업로드가 끝났으면 요약만 재호출' 과 같은 경로). 다시 요약하면 이전 결과는 덮어씀 (summaries 문서당 1건).
 
 ## 측정 결과 — llama.cpp (M1 Pro 16GB, llama.cpp build 12774, 합성 샘플)
 

@@ -85,11 +85,6 @@ uv run python -m app.models_cli pull      # 없는 모델 다운로드 (Hugging 
   가중치 라이선스(수정 OpenRAIL-M, 매출·투자 500만 달러 미만 무료)는 배포 전 확인이 필요합니다 (ARCHITECTURE D17).
 - **GPU 가 없는 PC** (요구사항 NFR-03): `backend/config.yaml` 의 `ai.llamacpp.extra_args` 를 `["-ngl", "0"]` 으로 바꾸세요.
 
-### ChatGPT 를 쓰려면 (선택)
-
-`backend/.env` 의 `OPENAI_API_KEY=` 에 키를 넣습니다. `.env` 는 git 에 올라가지 않습니다.
-키가 없으면 화면의 ChatGPT 선택지가 비활성화됩니다.
-
 ---
 
 ## 2. 실행
@@ -183,9 +178,9 @@ $env:PDFBRIEF_FAKE_AI="1"; uv run python -m app   # Windows PowerShell
 
 | 화면 | 기능 |
 |---|---|
-| 요약하기 (SCR-01) | PDF·이미지·한글(HWP/HWPX) — 파일 선택 버튼 또는 드래그 앤 드롭 · '그림 속 글자도 읽기 (느림)' 를 켜면 본문 쪽의 그래프·캡처 글자도 그림 읽기 모델로 읽음 · 로컬 모델 / ChatGPT 선택 · 요약 방식 **기본 / 구간별** (구간별: 원문 제목 구조로 내용 구간을 나눠 구간마다 요약 + 전체 요약, 시간이 더 걸림) · PDF 미리보기(썸네일) — 가운데 막대를 끌어 크기 조절(더블클릭: 기본), 오른쪽 위 돋보기로 확대 팝업 |
+| 요약하기 (SCR-01) | PDF·이미지·한글(HWP/HWPX) — 파일 선택 버튼 또는 드래그 앤 드롭 · 본문 쪽의 그래프·캡처 글자도 항상 그림 읽기 모델로 읽음 · 요약은 로컬 모델만 · 요약 방식 **기본 / 구간별** (구간별: 원문 제목 구조로 내용 구간을 나눠 구간마다 요약 + 전체 요약, 시간이 더 걸림) · PDF 미리보기(썸네일) — 가운데 막대를 끌어 크기 조절(더블클릭: 화면 폭에 맞춘 기본 폭), 오른쪽 위 돋보기로 확대 팝업 · 큰 모니터에서도 좌우 여백 없이 가로를 다 씀 |
 | 처리 중 (SCR-02) | 업로드 → 텍스트 추출(스캔본은 OCR) → 요약 단계와 경과 시간, 추출 중에는 '쪽 3/10 · 글자 인식 중', '그림 2/5' 진행 막대, 실패 시 실패한 단계부터 다시 시도 |
-| 요약 결과 (SCR-03) | 개요 · 핵심 내용 · (구간별이면) 구간별 요약(제목·쪽 범위·요약·요점) · 결론, .txt/.pdf 다운로드 |
+| 요약 결과 (SCR-03) | 개요 · 핵심 내용 · (구간별이면) 구간별 요약 — 1·2·3… 번호로 한 구간씩 (제목·쪽 범위·요약·요점) · 결론, .txt/.pdf 다운로드 · 요약 방식을 바꾸면 요약하기가 다시 켜져 같은 문서를 그 방식으로 다시 요약 (업로드 없이) |
 | 키워드 (SCR-04) | 분류별 색 칩, 원문·요약문 하이라이트, 칩으로 필터, 요약문 번호 → 원문 위치로 이동 · 원문은 블록별 종류 표시(제목·본문·표·그림), 표는 표로, 그림 읽기 결과는 '그림 판독' 표시 |
 | 미리보기 블록 표시 | 요약 뒤 미리보기에 추출한 블록의 경계·읽기 순서 번호를 겹쳐 표시 (왼쪽 위 '블록 표시' 로 끄고 켬) |
 | 모델 목록 | 화면 오른쪽 가장자리 **‹ 모델** — 지금 쓰는 OCR·그림 읽기·요약·임베딩 모델과 HWP 변환기, 준비 안 된 항목은 이유 표시 (› 로 닫기) |
@@ -197,8 +192,8 @@ $env:PDFBRIEF_FAKE_AI="1"; uv run python -m app   # Windows PowerShell
 
 | ID | 메서드 · 경로 | 설명 |
 |---|---|---|
-| IF-01 | `POST /api/documents` | 업로드 + 텍스트/OCR 추출 (file: multipart, `image_ocr`: 그림 속 글자도 읽기). `?stream=1` 이면 진행을 NDJSON 줄(`{"page","pages","step"}`)로 보내고 마지막 줄 `{"done": true, "result" \| "error"}` |
-| IF-02 | `POST /api/documents/{id}/summary` | 키워드 분류 + 요약 (`{"llm": "local" \| "openai", "mode": "default" \| "sections"}`, `ollama` 는 `local` 과 같음, `mode` 생략 시 default) |
+| IF-01 | `POST /api/documents` | 업로드 + 텍스트/OCR 추출 (file: multipart, `image_ocr`: 그림 속 글자도 읽기 — 생략하면 켬, `false` 로 끔). `?stream=1` 이면 진행을 NDJSON 줄(`{"page","pages","step"}`)로 보내고 마지막 줄 `{"done": true, "result" \| "error"}` |
+| IF-02 | `POST /api/documents/{id}/summary` | 키워드 분류 + 요약 (`{"llm": "local", "mode": "default" \| "sections"}`, 로컬 모델만 — `ollama` 는 `local` 과 같음, `mode` 생략 시 default) |
 | IF-03 | `GET /api/documents?q=&page=` | 문서 목록·검색 (10건 단위) |
 | IF-04 | `GET /api/documents/{id}` | 문서 상세 (원문·요약·키워드, 쪽마다 블록 `[{type, text, bbox, rescued}]`) |
 | IF-05 | `GET /api/documents/{id}/download?format=txt\|pdf` | 요약 파일 다운로드 |

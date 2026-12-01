@@ -51,7 +51,7 @@ CREATE TABLE IF NOT EXISTS summaries (
     overview    TEXT         NOT NULL,
     key_points  JSONB        NOT NULL CHECK (jsonb_typeof(key_points) = 'array'),
     conclusion  TEXT         NOT NULL,
-    llm         VARCHAR(10)  NOT NULL CHECK (llm IN ('local', 'openai')),
+    llm         VARCHAR(10)  NOT NULL CHECK (llm IN ('local', 'openai')),   -- 새 요약은 local 만 (openai 는 v0.15 이전 저장분 호환)
     llm_model   VARCHAR(100) NOT NULL,
     elapsed_s   NUMERIC(8,2),
     created_at  TIMESTAMPTZ  NOT NULL DEFAULT now()

@@ -31,8 +31,8 @@ export function progressView(p: ExtractProgress): { text: string; pct: number | 
   return { text: `${step}… ${unit} ${p.page}/${p.pages}`, pct: Math.min(100, Math.round(((p.page - 1) / p.pages) * 100)) }
 }
 
-export function Processing({ stage, uploadPct, extractKind, startedAt, imageOcr = false, progress, summaryMode = 'default' }: {
-  stage: Stage; uploadPct: number; extractKind: ExtractKind; startedAt: number; imageOcr?: boolean; progress?: ExtractProgress
+export function Processing({ stage, uploadPct, extractKind, startedAt, progress, summaryMode = 'default' }: {
+  stage: Stage; uploadPct: number; extractKind: ExtractKind; startedAt: number; progress?: ExtractProgress
   summaryMode?: SummaryMode
 }) {
   const [now, setNow] = useState(() => Date.now())
@@ -63,8 +63,8 @@ export function Processing({ stage, uploadPct, extractKind, startedAt, imageOcr 
       {extractKind === 'hwp' && stage === 'extracting' && (
         <div className="muted small">한글 문서를 PDF 로 바꾼 뒤 글자를 읽습니다. 쪽수가 많으면 시간이 걸립니다.</div>
       )}
-      {imageOcr && stage === 'extracting' && (
-        <div className="muted small">그림 속 글자도 읽는 중입니다. 그래프가 많은 문서는 몇 분 더 걸릴 수 있습니다.</div>
+      {stage === 'extracting' && (
+        <div className="muted small">그래프·표 그림 속 글자도 함께 읽습니다. 그림이 많은 문서는 몇 분 더 걸릴 수 있습니다.</div>
       )}
       {summaryMode === 'sections' && stage === 'summarizing' && (
         <div className="muted small">내용 구간마다 요약한 뒤 전체 요약을 만듭니다. 기본 방식보다 시간이 더 걸립니다.</div>
