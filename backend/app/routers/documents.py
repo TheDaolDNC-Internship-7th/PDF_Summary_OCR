@@ -8,6 +8,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from fastapi import APIRouter, BackgroundTasks, File, Query, Request, UploadFile
+from fastapi import Path as PathParam
 from fastapi.responses import FileResponse, Response
 
 from .. import config, db
@@ -34,7 +35,7 @@ def _doc_or_404(doc_id: int) -> dict:
 
 
 @router.get("/progress/{job_id}", summary="현재 페이지 처리 상태")
-async def processing_progress(job_id: str):
+async def processing_progress(job_id: str = PathParam(..., max_length=64, pattern=JOB_ID_PATTERN)):
     return progress.get(job_id)
 
 

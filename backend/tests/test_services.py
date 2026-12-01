@@ -98,3 +98,17 @@ def test_progress_is_isolated_by_request(monkeypatch):
     assert progress.get('request-a') == {'phase': 'ocr', 'page': 2, 'total': 3}
     assert progress.get('request-b')['phase'] == 'final_summary'
     assert progress.get('unknown') == {}
+
+
+def test_progress_endpoint_validates_job_id():
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from app.routers.documents import router
+
+    app = FastAPI()
+    app.include_router(router)
+    c = TestClient(app)
+    assert c.get("/api/documents/progress/abc-123_X").status_code == 200
+    assert c.get("/api/documents/progress/bad.id").status_code == 422
+    assert c.get("/api/documents/progress/" + "a" * 65).status_code == 422
