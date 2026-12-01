@@ -65,5 +65,35 @@ def database_url(cfg: dict | None = None) -> str:
     return url
 
 
+class TLS:
+    """HTTPS 설정 (기본 끔). 환경변수가 있으면 설정 파일(server.https/certfile/keyfile)보다 우선 —
+    HTTPS_ENABLED (1 이면 켬, 0 이면 끔, 비어 있으면 설정 파일 값), SSL_CERTFILE, SSL_KEYFILE (ai.mode 의 PDFBRIEF_FAKE_AI 와 같은 방식)."""
+
+    def __init__(self, enabled: bool, certfile: Path | None, keyfile: Path | None):
+        self.enabled, self.certfile, self.keyfile = enabled, certfile, keyfile
+
+    def problem(self) -> str | None:
+        """켜져 있는데 인증서·개인키가 없으면 그 이유 (None 이면 문제없음 또는 꺼짐)."""
+        if not self.enabled:
+            return None
+        for label, env, path in (("인증서(PEM)", "SSL_CERTFILE", self.certfile), ("개인키(PEM)", "SSL_KEYFILE", self.keyfile)):
+            if path is None:
+                return f"HTTPS 가 켜져 있지만 {label} 경로가 없습니다 ({env} 또는 config.yaml server.{env[4:].lower()})"
+            if not path.is_file():
+                return f"HTTPS {label} 파일이 없습니다: {path} ({env})"
+        return None
+
+
+def tls(cfg: dict | None = None) -> TLS:
+    srv = (cfg or get()).get("server", {}) or {}
+    env = os.environ.get("HTTPS_ENABLED", "").strip()
+    enabled = env == "1" if env else bool(srv.get("https", False))
+
+    def path(env_name: str, key: str) -> Path | None:
+        v = os.environ.get(env_name, "").strip() or str(srv.get(key) or "").strip()
+        return resolve(v) if v else None
+    return TLS(enabled, path("SSL_CERTFILE", "certfile"), path("SSL_KEYFILE", "keyfile"))
+
+
 def openai_key() -> str | None:
     return os.environ.get("OPENAI_API_KEY") or None

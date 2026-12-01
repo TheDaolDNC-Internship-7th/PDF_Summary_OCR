@@ -1,0 +1,18 @@
+{
+  "doc": "ko_layout_p1.png",
+  "kind": "image",
+  "pages": 1,
+  "took_max_s": 120,
+  "gt_file": "../ko_layout_p1.png.gt.txt",
+  "max_cer": 0.03,
+  "ordered_pairs": [
+    [
+      "가.집행개요",
+      "나.하반기계획"
+    ]
+  ],
+  "min_blocks": {
+    "title": 2,
+    "table": 1
+  }
+}

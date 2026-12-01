@@ -222,3 +222,37 @@ def test_all_pages_extracted_under_limit(client):
     j = upload(client, doc.tobytes(), "77쪽.pdf").json()
     assert j["page_count"] == 77
     assert client.get(f"/api/documents/{j['document_id']}").json()["pages"][-1]["page_no"] == 77
+
+
+# --- v0.14: 블록 저장 · 진행 스트리밍 (ojh-sub 에서 가져옴) ---
+def test_detail_keeps_ocr_blocks(client, scan_png):
+    j = upload(client, scan_png, "photo.jpg").json()
+    page = client.get(f"/api/documents/{j['document_id']}").json()["pages"][0]
+    assert page["source"] == "ocr"
+    types = [b["type"] for b in page["blocks"]]
+    assert types[:2] == ["title", "text"] and all(b["bbox"] for b in page["blocks"])
+    assert page["blocks"][0]["text"].startswith("스캔 문서")
+    assert any(b["rescued"] for b in page["blocks"])              # 빈 그림 블록 → 그림 읽기(가짜 Surya) 결과
+
+
+def test_upload_stream_reports_pages_and_final_result(client, scanned_pdf):
+    r = client.post("/api/documents?stream=1", files={"file": ("scan.pdf", scanned_pdf, "application/octet-stream")})
+    assert r.status_code == 200, r.text
+    lines = [json.loads(ln) for ln in r.text.strip().split("\n")]
+    assert lines[-1]["done"] is True and lines[-1]["result"]["page_count"] == 2
+    steps = [(e.get("page"), e.get("pages"), e.get("step")) for e in lines[:-1]]
+    assert (1, 2, "ocr") in steps and (2, 2, "ocr") in steps and any(s == "figures" for *_, s in steps)
+
+
+def test_upload_stream_reports_error_as_final_line(client):
+    r = client.post("/api/documents?stream=1",
+                    files={"file": ("broken.pdf", b"%PDF-1.7\n garbage garbage", "application/octet-stream")})
+    assert r.status_code == 200, r.text
+    lines = [json.loads(ln) for ln in r.text.strip().split("\n")]
+    assert lines[-1]["done"] is True and lines[-1]["error"]["msg_id"] == "MSG-03"
+
+
+def test_upload_stream_validation_error_is_plain_response(client):
+    """형식 오류는 스트림을 열기 전에 일반 오류 응답 (MSG-01)."""
+    r = client.post("/api/documents?stream=1", files={"file": ("a.exe", b"MZ....", "application/octet-stream")})
+    assert r.status_code == 415 and r.json()["error"]["msg_id"] == "MSG-01"

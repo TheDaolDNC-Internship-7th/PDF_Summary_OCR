@@ -16,6 +16,9 @@ const CHROME = process.env.CHROME_PATH ?? {
 
 fs.mkdirSync(OUT, { recursive: true })
 const results = []
+let imageOcrSent = false
+let streamUsed = false
+const UPLOAD_URL = /\/api\/documents(\?[^/]*)?$/      // IF-01 (진행 스트리밍이면 ?stream=1)
 const check = (name, ok, extra = '') => { results.push({ name, ok }); console.log(`${ok ? '✓' : '✗'} ${name}${extra ? ` — ${extra}` : ''}`) }
 const shot = (page, name) => page.screenshot({ path: path.join(OUT, `${name}.png`), fullPage: false })
 
@@ -93,6 +96,17 @@ try {
   await page.keyboard.press('Escape')
   check('Esc → 팝업 닫힘', (await page.getByRole('dialog').count()) === 0)
 
+  // '그림 속 글자도 읽기 (느림)' — 기본 끔, 켜면 업로드 요청에 image_ocr=true
+  const imgOcr = page.getByLabel(/그림 속 글자도 읽기/)
+  check('그림 속 글자 읽기: 기본 꺼짐', !(await imgOcr.isChecked()))
+  await imgOcr.check()
+  page.on('request', (req) => {
+    if (UPLOAD_URL.test(req.url()) && req.method() === 'POST' && !imageOcrSent) {
+      imageOcrSent = (req.postData() ?? '').includes('name="image_ocr"\r\n\r\ntrue')
+      streamUsed = req.url().includes('stream=1')
+    }
+  })
+
   // ChatGPT 선택 시 MSG-07 (가짜 모드에서는 선택 가능)
   const gpt = page.getByLabel('ChatGPT')
   if (await gpt.isEnabled()) {
@@ -103,7 +117,7 @@ try {
 
   // 요약 실패 1회 → 오류 → 다시 시도(요약만 재호출)
   let summaryCalls = 0, uploadCalls = 0
-  await page.route('**/api/documents', (r) => { if (r.request().method() === 'POST') uploadCalls++; r.continue() })
+  await page.route(UPLOAD_URL, (r) => { if (r.request().method() === 'POST') uploadCalls++; r.continue() })
   await page.route('**/api/documents/*/summary', async (route) => {
     summaryCalls++
     if (summaryCalls === 1) {
@@ -114,7 +128,7 @@ try {
     return route.continue()
   })
   await page.getByRole('button', { name: '요약하기' }).last().click()
-  await page.getByText(/요약 중|업로드 중|텍스트 추출 중/).first().waitFor()
+  await page.getByText(/요약 중|업로드 중|텍스트 추출 중|텍스트 읽는 중|글자 인식|그림·표 읽는 중/).first().waitFor()
   await shot(page, '03-processing')
   check('SCR-02 처리 중 입력 잠금', await page.getByRole('button', { name: '파일 선택' }).isDisabled())
   await page.getByText('요약에 실패했습니다').waitFor()
@@ -123,11 +137,17 @@ try {
   // 실패 후 '요약하기'를 눌러도 업로드는 다시 하지 않는다 (모델을 바꿔 재시도하는 경우)
   await page.getByRole('button', { name: '요약하기' }).last().click()
   await page.getByText('개요', { exact: true }).waitFor()
+  check('켠 상태로 업로드 → image_ocr=true 전송', imageOcrSent)
+  check('업로드는 진행 스트리밍(?stream=1)', streamUsed)
   check('다시 시도는 요약(IF-02)만 재호출', uploadCalls === 1 && summaryCalls === 2, `upload=${uploadCalls} summary=${summaryCalls}`)
   check('MSG-08 완료 안내', await page.getByText('요약이 완료되었습니다').isVisible())
   await page.waitForTimeout(300)
   await shot(page, '05-summary')
   check('SCR-03 문서 정보 한 줄', await page.locator('.doc-info').innerText().then((t) => t.includes('2쪽') && t.includes('텍스트 추출')))
+  check('미리보기 블록 겹쳐 보기', (await page.locator('.block-box').count()) > 0)
+  await page.getByLabel('블록 표시').uncheck()
+  check('블록 표시 끄기', (await page.locator('.block-box').count()) === 0)
+  await page.getByLabel('블록 표시').check()
 
   // 다운로드 (IF-05)
   const [dl] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: '.txt 다운로드' }).click()])
@@ -146,6 +166,7 @@ try {
   await page.locator('.chip').first().click()
   check('요약문 키워드 번호 표식', (await page.locator('.kw-no').count()) > 0)
   check('원문에 키워드 첫 위치 id', (await page.locator('[id^=orig-kw-]').count()) > 0)
+  check('원문 블록 종류 표시 (제목·본문…)', (await page.locator('.pane-body .badge.block-type').count()) > 0)
   await page.locator('.kw-no').last().click()
   await page.waitForTimeout(200)
   check('번호 클릭 → 원문 위치 강조', (await page.locator('mark.flash').count()) === 1)

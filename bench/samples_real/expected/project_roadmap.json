@@ -1,0 +1,30 @@
+{
+  "doc": "project_roadmap.jpg",
+  "kind": "image",
+  "pages": 1,
+  "took_max_s": 300,
+  "must_contain": [
+    "프로젝트결과물예시",
+    "1단계",
+    "2단계",
+    "3단계",
+    "dashboard",
+    "104"
+  ],
+  "ordered_pairs": [
+    [
+      "1단계",
+      "2단계"
+    ],
+    [
+      "2단계",
+      "3단계"
+    ]
+  ],
+  "min_blocks": {
+    "title": 1,
+    "text": 3,
+    "image": 1
+  },
+  "max_empty_figures": 2
+}

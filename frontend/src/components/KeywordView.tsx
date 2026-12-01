@@ -1,6 +1,7 @@
 // SCR-04 키워드 분류 결과: 분류별 색 칩 · 범례 · 원문/요약문 하이라이트 · 칩 필터 · 번호 → 원문 위치 이동 (FR-05, FR-08)
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { DocumentDetail } from '../api/types'
+import { blockLabel } from '../lib/blocks'
 import { categoryColors, firstOccurrences } from '../lib/keywords'
 import { Highlighted } from './Highlighted'
 import { ExtractedText } from './ExtractedText'
@@ -48,7 +49,16 @@ export function KeywordView({ doc }: { doc: DocumentDetail }) {
     <button className="kw-no" onClick={() => jump(kw)} title="원문의 해당 위치로 이동">{kw + 1}</button>
   )
   // 원문(페이지 순)과 요약문(개요 → 핵심 내용 → 결론 순)에서 각 키워드가 처음 나오는 조각
-  const origFirsts = useMemo(() => firstOccurrences(doc.pages.map((p) => plainText(p.text)), doc.keywords), [doc])
+  // 블록 표시 순서대로 첫 키워드를 배정하고 셀 내부 위치는 ExtractedText에서 계산한다.
+  const orig = useMemo(() => {
+    const pages = doc.pages.map((p) => p.blocks?.length ? p.blocks : [{ type: '', text: p.text, bbox: null, rescued: false }])
+    const firsts = firstOccurrences(pages.flatMap((pg) => pg.map((b) => plainText(b.text))), doc.keywords)
+    const flat = pages.flat().map((b, index) => ({ ...b, firsts: firsts[index] }))
+    return pages.map((pg, pi) => {
+      const start = pages.slice(0, pi).reduce((count, page) => count + page.length, 0)
+      return flat.slice(start, start + pg.length)
+    })
+  }, [doc])
   const sumTexts = [s.overview, ...s.key_points.flatMap((p) => [p.title, p.description]), s.conclusion]
   const sumFirsts = firstOccurrences(sumTexts, doc.keywords)
   const kp = (i: number, part: 0 | 1) => sumFirsts[1 + i * 2 + part]
@@ -92,10 +102,16 @@ export function KeywordView({ doc }: { doc: DocumentDetail }) {
             {doc.pages.map((p, pi) => (
               <section key={p.page_no} id={`orig-page-${p.page_no}`} className={`page-text${flash?.page === p.page_no ? ' flash' : ''}`}>
                 <div className="page-label">p.{p.page_no}{p.source === 'ocr' && <span className="badge">OCR</span>}</div>
-                <div>
-                  <ExtractedText text={p.text} keywords={doc.keywords} colors={colors} selected={selected}
-                    firstId={(kw) => `orig-kw-${kw}`} firsts={origFirsts[pi]} flash={flash?.page === null ? flash.kw : null} />
-                </div>
+                {orig[pi].map((b, bi) => (
+                  <div key={bi} className={b.type ? `ocr-block ocr-${b.type.toLowerCase()}` : 'pre'}>
+                    {b.type && <span className="badge block-type">{blockLabel(b.type)}</span>}
+                    {b.rescued && <span className="badge rescued" title="그림 읽기 모델(Surya)이 그래프·표에서 읽은 내용 — 수치는 원본과 확인하세요">그림 판독</span>}
+                    {!b.text && b.type ? (
+                      <span className="muted small">(글자를 읽지 못한 {blockLabel(b.type)} 영역)</span>
+                    ) : <ExtractedText text={b.text} keywords={doc.keywords} colors={colors} selected={selected}
+                      firstId={(kw) => `orig-kw-${kw}`} firsts={b.firsts} flash={flash?.page === null ? flash.kw : null} />}
+                  </div>
+                ))}
               </section>
             ))}
           </div>

@@ -42,6 +42,7 @@ class ModelSpec:
     ctx: int | None = None          # llamacpp: 컨텍스트 길이 (-c). 기본 bench.yaml llamacpp.ctx
     args: list[str] = field(default_factory=list)   # llamacpp: llama-server 추가 인자 (예: ["-ngl", "20"])
     prompt: str | None = None       # 태스크 기본 프롬프트 override ("" = 프롬프트 없이 이미지만)
+    system: str | None = None       # 시스템 프롬프트 (있으면 system 메시지로 전달 — 예: Surya 환각 억제)
     options: dict[str, Any] = field(default_factory=dict)  # temperature, num_predict(최대 출력 토큰) 등
     think: bool | None = None       # thinking(추론) 출력: False=끔, True=켬, None=모델 기본
     api_key: str | None = None

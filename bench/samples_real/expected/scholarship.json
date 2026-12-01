@@ -1,0 +1,27 @@
+{
+  "doc": "scholarship.hwp",
+  "kind": "hwp",
+  "pages": 2,
+  "took_max_s": 300,
+  "must_contain": [
+    "가천장학금",
+    "수업연한등록금전액",
+    "12학점",
+    "장학금지급규정",
+    "자퇴"
+  ],
+  "ordered_pairs": [
+    [
+      "가천장학금",
+      "군장학"
+    ],
+    [
+      "유의사항",
+      "자퇴"
+    ]
+  ],
+  "min_blocks": {
+    "title": 2,
+    "table": 1
+  }
+}

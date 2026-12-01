@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ApiError, api, toApiError } from './api/client'
 import type { ClientConfig, DocumentDetail, LlmChoice } from './api/types'
+import type { ExtractProgress } from './lib/progress'
 import { DocumentList } from './components/DocumentList'
 import { Header, type Tab } from './components/Header'
 import { KeywordView } from './components/KeywordView'
@@ -28,7 +29,7 @@ function savedPreviewWidth(): number {
 
 type Job =
   | { stage: 'idle'; docId?: number }                                     // docId: 목록에서 연 '요약 전' 문서
-  | { stage: Stage; docId?: number; uploadPct: number; startedAt: number }
+  | { stage: Stage; docId?: number; uploadPct: number; startedAt: number; progress?: ExtractProgress }
   | { stage: 'error'; docId?: number; error: ApiError }
   | { stage: 'done'; docId: number }
 
@@ -41,6 +42,7 @@ export default function App() {
   const [preview, setPreview] = useState({ pages: 1, needsOcr: false })
   const [converted, setConverted] = useState<File | null>(null)   // HWP 를 변환한 PDF (업로드 후 미리보기용)
   const [llm, setLlm] = useState<LlmChoice>('local')
+  const [imageOcrChoice, setImageOcr] = useState<boolean | null>(null)     // 사용자가 바꾸기 전엔 서버 기본값
   const [job, setJob] = useState<Job>({ stage: 'idle' })
   const [result, setResult] = useState<DocumentDetail | null>(null)
   const [resultTab, setResultTab] = useState<'summary' | 'keywords'>('summary')
@@ -93,9 +95,12 @@ export default function App() {
         if (!file) return
         setJob({ stage: 'uploading', uploadPct: 0, startedAt })
         const up = await api.upload(file, {
+          imageOcr,
           timeoutMs: (timeoutS * Math.max(1, preview.pages) + 60) * 1000,
           onProgress: (pct) => setJob((j) => (j.stage === 'uploading' ? { ...j, uploadPct: pct } : j)),
           onUploaded: () => setJob((j) => (j.stage === 'uploading' ? { ...j, stage: 'extracting' } : j)),
+          onExtractProgress: (p) => setJob((j) => (j.stage === 'uploading' || j.stage === 'extracting'
+            ? { ...j, stage: 'extracting', progress: p } : j)),
         })
         docId = up.document_id
         if (isHwp(file)) {                                   // 변환 PDF 로 미리보기 교체 (실패해도 요약은 계속)
@@ -143,6 +148,7 @@ export default function App() {
     }
   }
 
+  const imageOcr = imageOcrChoice ?? cfg?.image_ocr_default ?? false
   const previewFile = converted ?? file
   // PDF 는 미리보기에서 쪽수를 알 수 있으므로 상한을 넘으면 올리기 전에 알린다 (HWP 는 변환 후 서버가 알림)
   const maxPages = cfg?.max_pages ?? 300
@@ -172,14 +178,15 @@ export default function App() {
           <UploadCard
             file={file} fileError={shownFileError} accept={allowed} llm={llm} llmStates={cfg?.ai.llm ?? null}
             busy={busy} canSubmit={canSubmit} submitBlockedReason={blockedReason}
-            onFile={chooseFile} onLlm={setLlm}
+            onFile={chooseFile} onLlm={setLlm} imageOcr={imageOcr} onImageOcr={setImageOcr}
             // 업로드가 끝난 문서(목록에서 연 요약 전 문서, 요약 실패 후 모델을 바꾼 경우)는 요약(IF-02)만 다시
             onSubmit={() => run(job.docId !== undefined && (job.stage === 'idle' || job.stage === 'error'))}
           />
           <div className="workspace" ref={workspace} style={{ gridTemplateColumns: `${shownPreviewW}px 16px minmax(0, 1fr)` }}>
             <aside className="card preview-card">
               <PdfPreview key={previewFile ? `${previewFile.name}:${previewFile.size}:${previewFile.lastModified}` : 'none'}
-                file={previewFile} onInfo={converted ? undefined : setPreview} />
+                file={previewFile} onInfo={converted ? undefined : setPreview}
+                overlayPages={result && previewFile && (previewFile.name === result.file_name || previewFile === converted) ? result.pages : null} />
             </aside>
             <Splitter width={shownPreviewW} min={PREVIEW_MIN} max={maxPreviewW} defaultWidth={PREVIEW_DEFAULT} onChange={changePreviewW} />
             <main className="card result-card">
@@ -190,7 +197,8 @@ export default function App() {
                 </div>
               )}
               {(job.stage === 'uploading' || job.stage === 'extracting' || job.stage === 'summarizing') && (
-                <Processing stage={job.stage} uploadPct={job.uploadPct} extractKind={extractKind} startedAt={job.startedAt} />
+                <Processing stage={job.stage} uploadPct={job.uploadPct} extractKind={extractKind} startedAt={job.startedAt}
+                  imageOcr={imageOcr} progress={job.progress} />
               )}
               {job.stage === 'error' && <ErrorState error={job.error} onRetry={() => run(job.docId !== undefined)} />}
               {job.stage === 'done' && result && (

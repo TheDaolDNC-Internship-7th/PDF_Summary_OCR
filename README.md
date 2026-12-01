@@ -70,7 +70,7 @@ uv run python tools/hwp_cli.py check     # 바이너리·버전 확인
 
 변환기가 없으면 화면에서 한글 파일을 고르는 즉시 안내가 나오고, 다른 형식은 그대로 쓸 수 있습니다.
 
-### 모델 파일 받기 (약 6GB)
+### 모델 파일 받기 (약 7GB)
 
 ```bash
 cd backend
@@ -81,6 +81,8 @@ uv run python -m app.models_cli pull      # 없는 모델 다운로드 (Hugging 
 - 모델 목록은 `backend/config.yaml` 에 있습니다 (NFR-10: 코드 수정 없이 교체).
 - **OCR 1순위 Unlimited-OCR-2 는 전용 빌드가 필요**합니다 → [BENCH_GUIDE.md 4-4](BENCH_GUIDE.md#4-4-패치-빌드가-필요한-모델-unlimited-ocr-2).
   빌드가 없으면 자동으로 다음 후보(Gemma 4 E2B 비전)를 씁니다.
+- **그림 읽기 모델 Surya 2.5** (약 800MB): OCR 이 비워 둔 그래프·표·인포그래픽 조각을 읽습니다. 일반 llama-server 로 돕니다.
+  가중치 라이선스(수정 OpenRAIL-M, 매출·투자 500만 달러 미만 무료)는 배포 전 확인이 필요합니다 (ARCHITECTURE D17).
 - **GPU 가 없는 PC** (요구사항 NFR-03): `backend/config.yaml` 의 `ai.llamacpp.extra_args` 를 `["-ngl", "0"]` 으로 바꾸세요.
 
 ### ChatGPT 를 쓰려면 (선택)
@@ -95,9 +97,9 @@ uv run python -m app.models_cli pull      # 없는 모델 다운로드 (Hugging 
 Docker Desktop 과 DB 컨테이너가 켜져 있어야 합니다 (`docker start pdfbrief-db`). 그다음 터미널 두 개를 엽니다.
 
 ```bash
-# 터미널 1 — 백엔드
+# 터미널 1 — 백엔드 (주소·포트는 config.yaml server, 다른 포트는 --port 8010)
 cd backend
-uv run uvicorn app.main:app --port 8000
+uv run python -m app
 
 # 터미널 2 — 프론트
 cd frontend
@@ -107,13 +109,70 @@ npm run dev
 브라우저에서 **http://localhost:3000** 을 엽니다. 끝낼 때는 각 터미널에서 `Ctrl + C` (백엔드가 띄운 모델도 함께 종료).
 
 > 처음 요약할 때는 모델을 메모리에 올리느라 수십 초가 더 걸립니다. 스캔 문서의 OCR 은 페이지당 수십 초가 걸릴 수 있습니다.
+> 인포그래픽처럼 그래프가 든 쪽은 OCR 뒤 그림마다 그림 읽기 모델(Surya)이 한 번씩 더 돕니다. 처리 중 화면에 쪽·그림 진행이 표시됩니다.
+> 예전 실행 방식 `uv run uvicorn app.main:app --port 8000` 도 그대로 됩니다 (http 전용).
+
+### HTTPS 로 실행 (선택)
+
+기본은 http 이고, 아래 설정이 없으면 예전과 완전히 똑같이 동작합니다. 켜는 방법은 환경변수(우선) 또는 `config.yaml` 의 `server.https/certfile/keyfile`.
+
+| 환경변수 | 뜻 |
+|---|---|
+| `HTTPS_ENABLED` | `1` 이면 HTTPS. 비어 있거나 `0` 이면 http (비어 있으면 config.yaml 값) |
+| `SSL_CERTFILE` | 인증서 PEM 경로 (상대 경로는 `backend/` 기준) |
+| `SSL_KEYFILE` | 개인키 PEM 경로 |
+
+켜져 있는데 인증서·개인키 파일이 없으면 백엔드는 **이유를 로그에 남기고 시작하지 않습니다** (DB 접속 실패와 같은 방식).
+HTTPS 는 `uv run python -m app` 으로 실행해야 합니다 — `uvicorn app.main:app` 으로 직접 띄우면 조용히 http 로 뜨지 않도록 시작을 거부합니다.
+
+**1) 로컬 개발용 인증서 만들기 — mkcert 권장**
+
+```bash
+brew install mkcert            # Windows: choco install mkcert (또는 scoop install mkcert)
+mkcert -install                # 이 PC 에 '로컬 인증 기관(CA)' 을 만들고 OS·브라우저가 믿도록 등록 (처음 한 번)
+mkdir -p backend/certs
+mkcert -cert-file backend/certs/localhost.pem -key-file backend/certs/localhost-key.pem localhost 127.0.0.1 ::1
+```
+
+`backend/certs/`, `*.pem`, `*.key` 는 `.gitignore` 에 있어 커밋되지 않습니다. **개인키·인증서를 저장소·메신저에 올리지 마세요.**
+
+**2) 백엔드** — `backend/.env` 에 추가하고 실행 (`.env.example` 참고)
+
+```bash
+HTTPS_ENABLED=1
+SSL_CERTFILE=certs/localhost.pem
+SSL_KEYFILE=certs/localhost-key.pem
+```
+
+```bash
+cd backend && uv run python -m app      # 로그: listen https://127.0.0.1:8000
+```
+
+**3) 프론트** — 화면(3000)은 그대로 http 이고, 개발 서버가 `/api` 를 HTTPS 백엔드로 전달합니다.
+Node 는 OS 인증서 목록을 쓰지 않아서 mkcert 인증서도 그대로는 거부합니다(화면에 '서버에 연결할 수 없습니다', 502). 둘 중 하나로 실행:
+
+```bash
+cd frontend
+# 권장: mkcert 의 CA 를 Node 에 알려 줌 (인증서 검증 유지)
+API_URL=https://127.0.0.1:8000 NODE_EXTRA_CA_CERTS="$(mkcert -CAROOT)/rootCA.pem" npm run dev
+# 또는: 이 PC 의 로컬 개발에서만 인증서 검증을 생략
+API_URL=https://127.0.0.1:8000 API_INSECURE=1 npm run dev
+```
+
+**브라우저 경고가 나오는 이유**: 브라우저는 '믿을 수 있는 인증 기관이 서명한 인증서' 만 안전하다고 봅니다.
+- 직접 만든 인증서(openssl 등 자체서명)는 아무 기관도 보증하지 않으므로 "연결이 비공개로 설정되어 있지 않습니다" 경고가 납니다.
+  암호화는 되지만, 접속한 서버가 진짜인지 확인할 방법이 없다는 뜻입니다.
+- mkcert 는 `mkcert -install` 로 이 PC 에 로컬 인증 기관을 등록하므로 **이 PC 에서는** 경고가 나지 않습니다.
+  다른 PC 에서 접속하면 그 PC 는 이 기관을 모르므로 경고가 납니다 (Firefox 는 자체 인증서 목록을 써서 `nss` 설치가 필요할 수 있음).
+- `mkcert -CAROOT` 폴더의 `rootCA-key.pem` 은 이 PC 를 믿게 만드는 열쇠입니다. 절대 공유하지 마세요.
+- 실제 서비스(다른 사람이 접속)는 공인 인증서(예: Let's Encrypt, 기관 인증서)를 써야 합니다.
 
 ### 모델 없이 화면만 확인 (가짜 AI 모드)
 
 ```bash
 cd backend
-PDFBRIEF_FAKE_AI=1 uv run uvicorn app.main:app --port 8000          # Mac/Linux
-$env:PDFBRIEF_FAKE_AI="1"; uv run uvicorn app.main:app --port 8000   # Windows PowerShell
+PDFBRIEF_FAKE_AI=1 uv run python -m app          # Mac/Linux
+$env:PDFBRIEF_FAKE_AI="1"; uv run python -m app   # Windows PowerShell
 ```
 
 화면 상단에 '가짜 AI 모드' 표시가 나오고, 요약은 원문 문장을 잘라 만든 가짜 결과입니다.
@@ -124,11 +183,12 @@ $env:PDFBRIEF_FAKE_AI="1"; uv run uvicorn app.main:app --port 8000   # Windows P
 
 | 화면 | 기능 |
 |---|---|
-| 요약하기 (SCR-01) | PDF·이미지·한글(HWP/HWPX) — 파일 선택 버튼 또는 드래그 앤 드롭 · 로컬 모델 / ChatGPT 선택 · PDF 미리보기(썸네일) — 가운데 막대를 끌어 크기 조절(더블클릭: 기본), 오른쪽 위 돋보기로 확대 팝업 |
-| 처리 중 (SCR-02) | 업로드 → 텍스트 추출(스캔본은 OCR) → 요약 단계와 경과 시간, 실패 시 실패한 단계부터 다시 시도 |
+| 요약하기 (SCR-01) | PDF·이미지·한글(HWP/HWPX) — 파일 선택 버튼 또는 드래그 앤 드롭 · '그림 속 글자도 읽기 (느림)' 를 켜면 본문 쪽의 그래프·캡처 글자도 그림 읽기 모델로 읽음 · 로컬 모델 / ChatGPT 선택 · PDF 미리보기(썸네일) — 가운데 막대를 끌어 크기 조절(더블클릭: 기본), 오른쪽 위 돋보기로 확대 팝업 |
+| 처리 중 (SCR-02) | 업로드 → 텍스트 추출(스캔본은 OCR) → 요약 단계와 경과 시간, 추출 중에는 '쪽 3/10 · 글자 인식 중', '그림 2/5' 진행 막대, 실패 시 실패한 단계부터 다시 시도 |
 | 요약 결과 (SCR-03) | 개요 · 핵심 내용 · 결론, .txt/.pdf 다운로드 |
-| 키워드 (SCR-04) | 분류별 색 칩, 원문·요약문 하이라이트, 칩으로 필터, 요약문 번호 → 원문 위치로 이동 |
-| 모델 목록 | 화면 오른쪽 가장자리 **‹ 모델** — 지금 쓰는 OCR·요약·임베딩 모델과 HWP 변환기, 준비 안 된 항목은 이유 표시 (› 로 닫기) |
+| 키워드 (SCR-04) | 분류별 색 칩, 원문·요약문 하이라이트, 칩으로 필터, 요약문 번호 → 원문 위치로 이동 · 원문은 블록별 종류 표시(제목·본문·표·그림), 표는 표로, 그림 읽기 결과는 '그림 판독' 표시 |
+| 미리보기 블록 표시 | 요약 뒤 미리보기에 추출한 블록의 경계·읽기 순서 번호를 겹쳐 표시 (왼쪽 위 '블록 표시' 로 끄고 켬) |
+| 모델 목록 | 화면 오른쪽 가장자리 **‹ 모델** — 지금 쓰는 OCR·그림 읽기·요약·임베딩 모델과 HWP 변환기, 준비 안 된 항목은 이유 표시 (› 로 닫기) |
 | 문서 목록 (SCR-05) | 문서명·키워드 검색, 유사 문서 검색(임베딩), 저장된 결과 다시 열기 |
 
 ## 4. API (요구사항 정의서 IF-01 ~ 06)
@@ -137,10 +197,10 @@ $env:PDFBRIEF_FAKE_AI="1"; uv run uvicorn app.main:app --port 8000   # Windows P
 
 | ID | 메서드 · 경로 | 설명 |
 |---|---|---|
-| IF-01 | `POST /api/documents` | 업로드 + 텍스트/OCR 추출 (file: multipart) |
+| IF-01 | `POST /api/documents` | 업로드 + 텍스트/OCR 추출 (file: multipart, `image_ocr`: 그림 속 글자도 읽기). `?stream=1` 이면 진행을 NDJSON 줄(`{"page","pages","step"}`)로 보내고 마지막 줄 `{"done": true, "result" \| "error"}` |
 | IF-02 | `POST /api/documents/{id}/summary` | 키워드 분류 + 요약 (`{"llm": "local" \| "openai"}`, `ollama` 는 `local` 과 같음) |
 | IF-03 | `GET /api/documents?q=&page=` | 문서 목록·검색 (10건 단위) |
-| IF-04 | `GET /api/documents/{id}` | 문서 상세 (원문·요약·키워드) |
+| IF-04 | `GET /api/documents/{id}` | 문서 상세 (원문·요약·키워드, 쪽마다 블록 `[{type, text, bbox, rescued}]`) |
 | IF-05 | `GET /api/documents/{id}/download?format=txt\|pdf` | 요약 파일 다운로드 |
 | IF-06 | `GET /api/search/similar?q=` 또는 `?document_id=` | 유사 문서 검색 |
 | — | `GET /api/config` · `GET /api/documents/{id}/file` · `POST /api/search/reindex` | 화면 설정·모델 상태 / 원본 파일 / 유사 검색 색인 재생성 |
@@ -159,6 +219,9 @@ cd frontend && npm run e2e           # 화면 흐름 스모크 테스트 — 백
 - 스모크 테스트는 백엔드가 **가짜 AI 모드가 아니면 실행을 거부**합니다 (실제 모델·운영 DB 보호).
 - **실제 모델로 확인**: `APP_URL=http://localhost:3000 node e2e/real_flow.mjs <파일>` — 파일 하나를 올려 요약·키워드까지 기다리고
   단계별 시간과 결과를 출력합니다. 문서가 DB 에 저장되므로 테스트 DB 로 띄운 백엔드에서 쓰는 것을 권장합니다.
+- **실문서 레이아웃 벤치 (실제 모델)**: `cd backend && PDFBRIEF_LAYOUT_BENCH=1 uv run pytest tests/test_layout_bench.py -s`
+  — `bench/samples_real` 9종을 추출해 기대값(포함 문구·읽기 순서·표·그래프 값)과 대조합니다. 느린 문서까지는 `PDFBRIEF_LAYOUT_FULL=1`.
+  켜지 않으면 평소 `uv run pytest` 에서는 건너뜁니다. 자세히: [BENCH_GUIDE.md](BENCH_GUIDE.md), `bench/samples_real/README.md`
 - 앱을 띄워 쓰는 중에 테스트하려면 다른 포트를 쓰세요: 백엔드 `--port 8010`, 프론트는 개발 서버가 프로젝트당 1개라
   `npm run build && API_URL=http://127.0.0.1:8010 npx vite preview --port 3010`, 테스트는 `APP_URL=http://localhost:3010`.
 

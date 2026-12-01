@@ -1,5 +1,6 @@
 // Axios 공통 인스턴스 + API 함수. 오류 응답은 여기 한 곳에서 화면 메시지(MSG)로 바꾼다 (화면 정의서 4장).
 import axios, { AxiosError } from 'axios'
+import { newStreamState, pushText, type ExtractProgress } from '../lib/progress'
 import { MSG, type MsgId } from '../messages'
 import type {
   ClientConfig, DocumentDetail, ListResponse, LlmChoice, SimilarResponse, SummaryResponse, UploadResponse,
@@ -29,11 +30,16 @@ export function toApiError(err: unknown, fallback: MsgId = 'MSG-04'): ApiError {
   if (ax.code === 'ECONNABORTED' || ax.code === 'ETIMEDOUT') {
     return new ApiError(MSG['MSG-04'], 'MSG-04', 'TIMEOUT', '제한 시간 초과')
   }
+  // 스트리밍 업로드는 응답을 문자열로 받으므로 오류 본문도 먼저 JSON 으로 읽는다
+  let data = ax.response?.data as ErrorBody | string | undefined
+  if (typeof data === 'string') {
+    try { data = JSON.parse(data) as ErrorBody } catch { data = undefined }
+  }
   // 응답이 없거나, 개발 서버 프록시가 백엔드에 연결하지 못한 경우 → 서버 연결 실패
-  if (!ax.response || (ax.response.status >= 502 && ax.response.status <= 504 && !ax.response.data?.error)) {
+  if (!ax.response || (ax.response.status >= 502 && ax.response.status <= 504 && !data?.error)) {
     return new ApiError(MSG['MSG-05'], 'MSG-05', 'NETWORK')
   }
-  const e = ax.response.data?.error
+  const e = data?.error
   const msgId = (e?.msg_id ?? null) as MsgId | null
   const message = msgId && msgId !== 'MSG-02' ? MSG[msgId] : e?.message ?? MSG[fallback]
   return new ApiError(message, msgId, e?.code ?? `HTTP_${ax.response.status}`, e?.detail ?? '')
@@ -50,19 +56,46 @@ async function call<T>(p: Promise<{ data: T }>, fallback?: MsgId): Promise<T> {
 export const api = {
   config: () => call<ClientConfig>(http.get('/config')),
 
-  /** IF-01 업로드 및 텍스트·OCR 추출 */
-  upload: (file: File, opts: { onProgress?: (pct: number) => void; onUploaded?: () => void; timeoutMs?: number; signal?: AbortSignal }) => {
+  /** IF-01 업로드 및 텍스트·OCR 추출. onExtractProgress 를 주면 ?stream=1 로 받아 쪽·단계 진행을 알린다 (NDJSON) */
+  upload: (file: File, opts: { onProgress?: (pct: number) => void; onUploaded?: () => void; timeoutMs?: number; signal?: AbortSignal;
+                              imageOcr?: boolean; onExtractProgress?: (p: ExtractProgress) => void }) => {
     const form = new FormData()
     form.append('file', file)
-    return call<UploadResponse>(http.post('/documents', form, {
-      timeout: opts.timeoutMs,
-      signal: opts.signal,
-      onUploadProgress: (e) => {
-        const pct = e.total ? Math.round((e.loaded / e.total) * 100) : 0
-        opts.onProgress?.(pct)
-        if (e.total && e.loaded >= e.total) opts.onUploaded?.()
-      },
-    }), 'MSG-03')
+    if (opts.imageOcr !== undefined) form.append('image_ocr', String(opts.imageOcr))   // 그림 속 글자도 읽기 (느림)
+    const onUploadProgress = (e: { loaded: number; total?: number }) => {
+      const pct = e.total ? Math.round((e.loaded / e.total) * 100) : 0
+      opts.onProgress?.(pct)
+      if (e.total && e.loaded >= e.total) opts.onUploaded?.()
+    }
+    if (!opts.onExtractProgress) {
+      return call<UploadResponse>(http.post('/documents', form, { timeout: opts.timeoutMs, signal: opts.signal, onUploadProgress }), 'MSG-03')
+    }
+    // 스트리밍: 누적 응답 텍스트에서 완성된 줄만 꺼내 진행을 알리고, 마지막 줄({done})에서 결과·오류를 꺼낸다
+    const st = newStreamState()
+    let final: { result?: UploadResponse; error?: ErrorBody['error'] } = {}
+    const feed = (fullText: string) => {
+      for (const ev of pushText(st, fullText)) {
+        if (ev.done === true) final = ev as typeof final
+        else if (typeof ev.page === 'number' && typeof ev.step === 'string') opts.onExtractProgress?.(ev as unknown as ExtractProgress)
+      }
+    }
+    return (async () => {
+      try {
+        const res = await http.post('/documents?stream=1', form, {
+          timeout: opts.timeoutMs, signal: opts.signal, responseType: 'text', onUploadProgress,
+          onDownloadProgress: (e) => {
+            const xhr = (e.event?.target ?? null) as { responseText?: string } | null
+            if (xhr && typeof xhr.responseText === 'string') feed(xhr.responseText)
+          },
+        })
+        feed(typeof res.data === 'string' ? res.data : '')
+        if (final.error) throw toApiError({ response: { data: { error: final.error }, status: 422 } }, 'MSG-03')
+        if (!final.result) throw toApiError({ code: 'ECONNABORTED' }, 'MSG-03')   // 결과 없이 끊긴 스트림은 시간 초과로 안내
+        return final.result
+      } catch (err) {
+        throw toApiError(err, 'MSG-03')
+      }
+    })()
   },
 
   /** IF-02 키워드 분류 및 요약 */

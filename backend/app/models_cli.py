@@ -18,6 +18,8 @@ def main(argv: list[str]) -> int:
     specs = [("OCR", s) for s in ai.ocr_specs] + [(f"LLM({k})", s) for k, s in ai.llm_specs.items()]
     if ai.embed_spec:
         specs.append(("임베딩", ai.embed_spec))
+    if ai.figure_spec:
+        specs.append(("그림 읽기", ai.figure_spec))
 
     if cmd == "pull":
         from model_bench import llamacpp

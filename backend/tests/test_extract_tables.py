@@ -1,5 +1,7 @@
 """실제 PDF 도형/텍스트로 본문·표 교체와 실패 시 보존을 검증한다."""
 from types import SimpleNamespace
+import io
+from PIL import Image
 
 import pymupdf
 import pytest
@@ -84,10 +86,14 @@ def test_scan_path_does_not_detect_tables(monkeypatch):
         pytest.fail("scan page must not detect tables")
     monkeypatch.setattr(pymupdf.Page, "find_tables", detect)
     with pymupdf.open() as doc:
-        doc.new_page()
+        page = doc.new_page()
+        image = io.BytesIO()
+        Image.new("RGB", (100, 100), "gray").save(image, format="PNG")
+        page.insert_image(page.rect, stream=image.getvalue())
         ai = SimpleNamespace(ocr=lambda png: ("<PAGE>OCR text</PAGE>", "test"))
         result = extract(doc.tobytes(), "pdf", ai, {})
-    assert result.pages == [{"page_no": 1, "text": "OCR text", "source": "ocr"}]
+    assert result.pages[0]["source"] == "ocr"
+    assert result.pages[0]["text"] == "OCR text"
 
 
 def test_markdown_and_cell_breaks_reach_summary_prompt(monkeypatch):
@@ -197,3 +203,27 @@ def test_empty_bordered_box_is_not_a_table():
         page.insert_text((40, 260), "Text below the frame")
         original = page.get_text().strip()
         assert extract_digital_page(page, original) == original
+
+
+def test_merged_pipeline_keeps_tables_blocks_and_progress():
+    doc, _ = make_page()
+    progress = []
+    with doc:
+        result = extract(doc.tobytes(), "pdf", SimpleNamespace(), {}, on_progress=progress.append)
+    page = result.pages[0]
+    assert progress == [{"page": 1, "pages": 1, "step": "text"}]
+    assert len([b for b in page["blocks"] if b["type"] == "table"]) == 2
+    for number in range(2):
+        assert f"<br>wrapped{number}" in page["text"]
+        for row in range(2):
+            for col in range(2):
+                assert page["text"].count(f"T{number}R{row}C{col}") == 1
+
+
+def test_merged_pipeline_preserves_empty_header_and_literal_pipe():
+    doc, _ = table_page([["Name", None], ["a|b", "value"]], body_above="Body text above the table here")
+    with doc:
+        result = extract(doc.tobytes(), "pdf", SimpleNamespace(), {})
+    tables = [b for b in result.pages[0]["blocks"] if b["type"] == "table"]
+    assert tables[0]["text"].startswith("|Name||")
+    assert "a\\|b" in tables[0]["text"]

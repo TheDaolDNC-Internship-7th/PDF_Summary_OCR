@@ -39,8 +39,11 @@ CREATE TABLE IF NOT EXISTS pages (
     page_no     INTEGER     NOT NULL CHECK (page_no >= 1),
     text        TEXT        NOT NULL,
     source      VARCHAR(10) NOT NULL CHECK (source IN ('text_layer', 'ocr')),
+    blocks      JSONB,                                          -- 쪽 블록 [{type, text, bbox, rescued}] (화면 표시용, 없으면 NULL)
     PRIMARY KEY (document_id, page_no)
 );
+-- v0.14: 이전 DB 에 blocks 열 추가 (이미 있으면 무동작)
+ALTER TABLE pages ADD COLUMN IF NOT EXISTS blocks JSONB;
 
 -- 3.3 summaries: 요약 (FR-06·07) — 문서당 최대 1건, 다시 요약하면 덮어씀
 CREATE TABLE IF NOT EXISTS summaries (

@@ -15,6 +15,8 @@ interface Props {
   submitBlockedReason: string | null
   onFile: (f: File) => void
   onLlm: (l: LlmChoice) => void
+  imageOcr: boolean
+  onImageOcr: (v: boolean) => void
   onSubmit: () => void
 }
 
@@ -79,6 +81,12 @@ export function UploadCard(p: Props) {
       </div>
 
       <div className="upload-meta">
+        <label className={`image-ocr${p.busy ? ' off' : ''}`}
+          title={'PDF·한글 문서에서 본문 글자가 있는 쪽의 그래프·캡처 이미지 속 글자도 OCR 로 읽습니다.\n'
+            + '그래프가 많은 문서는 몇 분 더 걸릴 수 있습니다. (스캔 쪽·이미지 파일은 이 설정과 관계없이 항상 OCR)'}>
+          <input type="checkbox" checked={p.imageOcr} disabled={p.busy} onChange={(e) => p.onImageOcr(e.target.checked)} />
+          그림 속 글자도 읽기 <span className="muted">(느림)</span>
+        </label>
         {p.file && !p.fileError && <span>선택: {p.file.name} ({formatSize(p.file.size)})</span>}
         {p.fileError && <span className="err">{p.fileError}</span>}
         {!p.file && !p.fileError && <span className="muted">PDF · 이미지(PNG, JPG, TIFF) · 한글(HWP, HWPX) · 최대 20MB</span>}

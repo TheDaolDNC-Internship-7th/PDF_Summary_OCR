@@ -1,0 +1,23 @@
+{
+  "doc": "arch_10p.pdf",
+  "kind": "pdf",
+  "pages": 10,
+  "took_max_s": 600,
+  "must_contain": [
+    "아키텍처정의서",
+    "PostgreSQL",
+    "IF-03",
+    "GAP-01",
+    "ondeletecascade"
+  ],
+  "ordered_pairs": [
+    [
+      "아키텍처원칙",
+      "기술스택"
+    ]
+  ],
+  "min_blocks": {
+    "title": 8,
+    "table": 10
+  }
+}

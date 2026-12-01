@@ -24,7 +24,10 @@ export interface SummaryResponse {           // IF-02
   elapsed_s: number
 }
 
-export interface PageText { page_no: number; text: string; source: 'text_layer' | 'ocr' }
+/** 쪽 안의 블록 (제목·본문·표·그림…). bbox 는 쪽 기준 0~1000, 표는 마크다운. rescued: 그림 읽기 모델(Surya)이 읽음 */
+export interface OcrBlock { type: string; text: string; bbox: number[] | null; rescued?: boolean }
+
+export interface PageText { page_no: number; text: string; source: 'text_layer' | 'ocr'; blocks?: OcrBlock[] | null }
 
 export interface DocumentDetail {            // IF-04
   document_id: number
@@ -62,12 +65,14 @@ export interface ClientConfig {
   allowed_exts: string[]
   ai_timeout_s: number
   page_size: number
-  max_pages?: number                                 // 문서당 최대 쪽수 (넘으면 업로드 거절)
+  max_pages?: number
+  image_ocr_default?: boolean                        // '그림 속 글자도 읽기' 기본값                                 // 문서당 최대 쪽수 (넘으면 업로드 거절)
   hwp?: { available: boolean; detail: string }      // HWP 변환기(rhwp) 준비 여부
   ai: {
     mode: 'local' | 'fake'
     ocr: ModelState[]
     llm: Record<string, ModelState>
     embedding: ModelState | null
+    figure?: ModelState | null          // 그래프·인포그래픽 읽기 (비전 모델)
   }
 }

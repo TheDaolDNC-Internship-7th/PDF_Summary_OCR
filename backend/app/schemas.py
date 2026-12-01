@@ -45,10 +45,19 @@ class SummaryResponse(BaseModel):
     elapsed_s: float
 
 
+class OcrBlock(BaseModel):
+    """쪽 안의 블록 1개 (텍스트 레이어 구조 분석 또는 OCR 레이아웃). bbox 는 쪽 기준 0~1000."""
+    type: str                                # title | text | table | image | chart | caption …
+    text: str = ""                           # 표는 마크다운
+    bbox: list[int] | None = None
+    rescued: bool = False                    # 그림 읽기 모델(Surya)이 읽은 블록 — 화면 '그림 판독' 표시 (수치 확인 권장)
+
+
 class PageText(BaseModel):
     page_no: int
-    text: str
+    text: str                                # 블록을 '[종류] 내용' 으로 이은 요약·검색용 텍스트
     source: Literal["text_layer", "ocr"]
+    blocks: list[OcrBlock] | None = None     # 없으면 None (빈 쪽, 레이아웃 표시가 없는 OCR, v0.13 이전 문서)
 
 
 class DocumentInfo(BaseModel):

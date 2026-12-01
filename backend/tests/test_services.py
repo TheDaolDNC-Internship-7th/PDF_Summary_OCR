@@ -50,3 +50,11 @@ def test_split_chunks_keeps_page_ranges():
 def test_chunk_pages_splits_long_paragraphs():
     out = chunk_pages([{"page_no": 1, "text": "a" * 50 + "\n" + "b" * 50}, {"page_no": 2, "text": "c" * 130}], 60)
     assert [c["page_no"] for c in out] == [1, 1, 2, 2, 2] and max(len(c["text"]) for c in out) <= 60
+
+
+
+def test_summary_strips_block_markers():
+    from app.services.summarize import _clean
+    out = _clean({"overview": "[제목] 2026년 계획 [본문] 현재 문서는", "key_points": [{"title": "[표] 일정", "description": "1단계"}],
+                  "conclusion": "", "keywords": []})
+    assert out["overview"] == "2026년 계획 현재 문서는" and out["key_points"][0]["title"] == "일정"
