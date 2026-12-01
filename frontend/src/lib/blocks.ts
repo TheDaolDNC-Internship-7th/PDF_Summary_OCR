@@ -18,3 +18,11 @@ const LABELS: Record<string, string> = {
 export function blockLabel(type: string): string {
   return LABELS[type.toLowerCase()] ?? type
 }
+
+/** PDF 미리보기의 블록 위치 — 쪽 번호와 그 쪽 blocks 배열 안의 순서 (좌표 없는 블록도 셈) */
+export type BlockRef = { page: number; index: number }
+
+/** 미리보기 블록과 원문 블록을 잇는 id. 미리보기·App·원문 패널이 모두 이 함수로 만든다 */
+export function blockId(docId: number, ref: BlockRef): string {
+  return `${docId}:${ref.page}:${ref.index}`
+}

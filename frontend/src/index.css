@@ -281,3 +281,10 @@ mark.flash, .page-text.flash { box-shadow: 0 0 0 3px #ffb020 !important; border-
 .model-note { padding-left: 16px; margin-top: 2px; word-break: break-all; }
 .model-foot { padding: 10px 14px 14px; border-top: 1px solid var(--line); }
 .model-empty { padding: 14px; }
+
+/* PDF 블록에 마우스를 올린 동안 대응하는 원문을 강조한다. */
+.block-box { pointer-events: auto; padding: 0; background: transparent; cursor: pointer; font: inherit; }
+.block-box:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.block-box:hover { background: rgba(47, 111, 219, .12); }
+.block-linked { background: #e8f0ff; }
+.block-linked .md-table th, .block-linked .md-table td { background: #e8f0ff; }

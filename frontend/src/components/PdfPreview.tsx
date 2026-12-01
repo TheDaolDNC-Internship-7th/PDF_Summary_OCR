@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { PDFDocumentProxy } from 'pdfjs-dist'
 import type { PageText } from '../api/types'
+import type { BlockRef } from '../lib/blocks'
 import { isHwp, isOffice, isPdf, isPreviewableImage } from '../lib/files'
 import { loadPdf, renderPage } from '../lib/pdf'
 import { ZoomModal } from './ZoomModal'
@@ -53,26 +54,51 @@ function ZoomButton({ onClick }: { onClick: () => void }) {
   )
 }
 
-export function PdfPreview({ file, onInfo, overlayPages }: {
+export function PdfPreview({ file, onInfo, overlayPages, onBlockHover, onBlockClick }: {
   file: File | null
   onInfo?: (i: { pages: number; needsOcr: boolean }) => void
   /** 추출 결과 쪽들 — 있으면 현재 쪽의 블록을 겹쳐 보여준다 */
   overlayPages?: PageText[] | null
+  /** 둘 다 없으면 블록은 표시만 하고 누를 수 없다 (원문과 이을 결과가 없을 때) */
+  onBlockHover?: (block: BlockRef | null) => void
+  onBlockClick?: (block: BlockRef) => void
 }) {
   const [showBlocks, setShowBlocks] = useState(true)
+  // 마우스와 키보드 초점을 따로 기억해, 한쪽이 빠져도 다른 쪽이 가리키는 블록은 계속 강조한다
+  const [mouseBlock, setMouseBlock] = useState<BlockRef | null>(null)
+  const [focusBlock, setFocusBlock] = useState<BlockRef | null>(null)
+  const clearLinkedBlock = () => { setMouseBlock(null); setFocusBlock(null) }
+  const interactive = !!onBlockClick
   const overlay = (pageNo: number) => {
     if (!showBlocks || !overlayPages) return null
-    const blocks = overlayPages.find((p) => p.page_no === pageNo)?.blocks?.filter((b) => b.bbox) ?? []
+    const blocks = overlayPages.find((p) => p.page_no === pageNo)?.blocks ?? []
     if (!blocks.length) return null
     return (
-      <div className="block-overlay" aria-hidden="true">
+      <div className="block-overlay" aria-hidden={interactive ? undefined : true}>
         {blocks.map((b, i) => {
-          const [x1, y1, x2, y2] = b.bbox!
-          return (
-            <div key={i} className={`block-box bbox-${b.type.toLowerCase()}`} title={`${i + 1} · ${b.type}`}
-              style={{ left: `${x1 / 10}%`, top: `${y1 / 10}%`, width: `${(x2 - x1) / 10}%`, height: `${(y2 - y1) / 10}%` }}>
-              <span className="block-num">{i + 1}</span>
-            </div>
+          if (!b.bbox) return null
+          const [x1, y1, x2, y2] = b.bbox
+          const ref: BlockRef = { page: pageNo, index: i }
+          const common = {
+            className: `block-box bbox-${b.type.toLowerCase()}`,
+            title: `${i + 1} · ${b.type}`,
+            style: { left: `${x1 / 10}%`, top: `${y1 / 10}%`, width: `${(x2 - x1) / 10}%`, height: `${(y2 - y1) / 10}%` },
+          }
+          const num = <span className="block-num">{i + 1}</span>
+          // key 에 쪽 번호를 넣어, 쪽을 넘기면 이전 쪽의 버튼(초점·마우스 상태 포함)을 재사용하지 않는다
+          return interactive ? (
+            <button type="button" key={`${pageNo}:${i}`} {...common}
+              aria-label={`${pageNo}쪽 ${i + 1}번 블록 원문 보기`}
+              onClick={() => onBlockClick(ref)}
+              // 클릭으로 받은 초점은 무시한다 (마우스를 떼면 강조도 사라지게). 키보드(Tab) 초점만 강조에 쓴다
+              onFocus={(e) => { if (e.currentTarget.matches(':focus-visible')) setFocusBlock(ref) }}
+              onBlur={() => setFocusBlock(null)}
+              onMouseEnter={() => setMouseBlock(ref)}
+              onMouseLeave={() => setMouseBlock(null)}>
+              {num}
+            </button>
+          ) : (
+            <div key={`${pageNo}:${i}`} {...common}>{num}</div>
           )
         })}
       </div>
@@ -80,12 +106,17 @@ export function PdfPreview({ file, onInfo, overlayPages }: {
   }
   const overlayToggle = overlayPages?.some((p) => (p.blocks ?? []).some((b) => b.bbox)) ? (
     <label className="muted small overlay-toggle" title="추출한 블록의 경계와 읽기 순서 표시">
-      <input type="checkbox" checked={showBlocks} onChange={(e) => setShowBlocks(e.target.checked)} /> 블록 표시
+      <input type="checkbox" checked={showBlocks} onChange={(e) => { setShowBlocks(e.target.checked); clearLinkedBlock() }} /> 블록 표시
     </label>
   ) : null
   const [doc, setDoc] = useState<PDFDocumentProxy | null>(null)
   const [thumbsBox, setThumbsBox] = useState<HTMLDivElement | null>(null)
   const [current, setCurrent] = useState(1)
+  // 지금 보이는 쪽의 블록만 강조한다. 쪽을 넘기거나(넘김 버튼·썸네일·확대 창 어느 경로든)
+  // 블록 표시를 끄거나 버튼이 사라지면 남아 있던 마우스·초점 기록은 무시된다
+  const pointed = mouseBlock ?? focusBlock
+  const linkedBlock = interactive && showBlocks && pointed?.page === current ? pointed : null
+  useEffect(() => { onBlockHover?.(linkedBlock) }, [linkedBlock, onBlockHover])
   const [big, setBig] = useState<string | null>(null)
   const [imgUrl, setImgUrl] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -142,7 +173,7 @@ export function PdfPreview({ file, onInfo, overlayPages }: {
 
   if (!isPdf(file)) {
     return (
-      <div className="preview">
+      <div className="preview" onMouseLeave={() => setMouseBlock(null)}>
         {imgUrl ? (
           <div className="preview-main">
             <ZoomButton onClick={() => setZoom(true)} />
@@ -158,7 +189,7 @@ export function PdfPreview({ file, onInfo, overlayPages }: {
   }
 
   return (
-    <div className="preview">
+    <div className="preview" onMouseLeave={() => setMouseBlock(null)}>
       <div className="thumbs" ref={setThumbsBox}>
         {doc && Array.from({ length: doc.numPages }, (_, i) => (
           <Thumb key={i} doc={doc} pageNo={i + 1} active={current === i + 1} onClick={() => setCurrent(i + 1)} root={thumbsBox} />
