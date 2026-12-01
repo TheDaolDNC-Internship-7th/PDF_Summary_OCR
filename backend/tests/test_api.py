@@ -79,9 +79,9 @@ class CountingAI(FakeAI):
     def __init__(self):
         self.calls = []
 
-    def chat(self, llm, system, prompt, schema=None):
+    def chat(self, llm, system, prompt, schema=None, options=None):
         self.calls.append(bool(schema))
-        return super().chat(llm, system, prompt, schema)
+        return super().chat(llm, system, prompt, schema, options=options)
 
 
 def test_long_document_is_summarized_in_chunks(make_client, digital_pdf):       # FR-06
@@ -96,11 +96,11 @@ class BrokenOnceAI(FakeAI):
     def __init__(self):
         self.n = 0
 
-    def chat(self, llm, system, prompt, schema=None):
+    def chat(self, llm, system, prompt, schema=None, options=None):
         self.n += 1
         if self.n == 1:
             return "죄송합니다, JSON 이 아닙니다", "fake-llm"
-        return super().chat(llm, system, prompt, schema)
+        return super().chat(llm, system, prompt, schema, options=options)
 
 
 def test_summary_retries_when_json_broken(make_client, digital_pdf):
@@ -161,11 +161,11 @@ def test_download_txt_and_pdf(client, digital_pdf):
     assert t.status_code == 200 and "%EC%82%AC%EB%82%B4" in t.headers["content-disposition"]  # 사내 (UTF-8 파일명)
     assert "_summary.txt" in t.headers["content-disposition"]
     body = t.content.decode("utf-8-sig")
-    assert "■ 개요" in body and s["summary"]["overview"][:10] in body and "■ 핵심 키워드" in body
+    assert "■ 한눈에 보기" in body and s["summary"]["overview"][:10] in body and "■ 핵심 키워드" in body
     p = client.get(f"/api/documents/{doc}/download", params={"format": "pdf"})
     assert p.status_code == 200 and p.content[:5] == b"%PDF-"
     with pymupdf.open(stream=p.content, filetype="pdf") as d:
-        assert "개요" in "".join(pg.get_text() for pg in d)                    # 한글이 글자로 들어갔는지
+        assert "한눈에" in "".join(pg.get_text() for pg in d)                    # 한글이 글자로 들어갔는지
 
 
 def test_download_before_summary_is_error(client, digital_pdf):

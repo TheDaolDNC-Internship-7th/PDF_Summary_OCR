@@ -40,3 +40,49 @@ def test_relative_server_path_resolved_from_backend_dir():
     ai = make({})
     unl = next(s for s in ai.ocr_specs if s.name.startswith("unlimited"))
     assert unl.server.endswith("bench/.vendor/llama.cpp/build/bin/llama-server") and "/backend/../" not in unl.server
+
+
+@pytest.mark.parametrize("schema", [None, {"type": "object"}])
+@pytest.mark.parametrize("options", [None, {"max_tokens": 3072, "temperature": 0}])
+def test_chat_passes_options_without_summary_defaults(monkeypatch, schema, options):
+    from types import SimpleNamespace
+
+    ai = make({})
+    captured = {}
+
+    class Client:
+        def generate(self, prompt, system, options):
+            captured.update(options)
+            return SimpleNamespace(text="{}")
+
+    monkeypatch.setattr(ai, "_call", lambda what, spec, fn: fn(Client()))
+    ai.chat("local", "system", "document", schema, options=options)
+    assert {k: v for k, v in captured.items() if k != "response_format"} == (options or {})
+    assert options is None or "response_format" not in options
+    if schema:
+        assert captured["response_format"]["json_schema"]["schema"] == schema
+
+
+def test_chat_maps_max_tokens_to_num_predict_for_ollama(monkeypatch):
+    from types import SimpleNamespace
+
+    ai = make({"llm": {"local": {"name": "l", "backend": "ollama", "model": "gemma"}}})
+    captured = {}
+
+    class Client:
+        def generate(self, prompt, system, options):
+            captured.update(options)
+            return SimpleNamespace(text="{}")
+
+    monkeypatch.setattr(ai, "_call", lambda what, spec, fn: fn(Client()))
+    ai.chat("local", "system", "document", options={"max_tokens": 384})
+    assert captured == {"num_predict": 384}
+
+
+def test_chat_warns_when_output_hits_token_limit(monkeypatch, caplog):
+    from types import SimpleNamespace
+
+    ai = make({})
+    monkeypatch.setattr(ai, "_call", lambda what, spec, fn: SimpleNamespace(text="- 잘린 메", output_tokens=384))
+    ai.chat("local", "system", "document", options={"max_tokens": 384})
+    assert "잘렸을 수 있음" in caplog.text

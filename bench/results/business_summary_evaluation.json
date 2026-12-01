@@ -1,0 +1,42 @@
+{
+  "method": "원문과 overview + key_points를 수동 대조. 키워드는 사실 보존 점수에 포함하지 않음. 누락은 전체 요약에 없을 때, 왜곡은 어느 영역에서든 원문과 모순될 때 판정. 문서별 각 버전 1회이며 새 결과는 직전 실행 기록을 재사용. 프롬프트와 항목 수(3~5 → 3~7)를 함께 비교했으므로 효과를 분리할 수 없음.",
+  "report": {
+    "facts": [
+      {"fact": "유지보수 비용: 2025년 1,000만 원 → 2026년 1,500만 원", "old": "preserved", "new": "preserved"},
+      {"fact": "정보지원팀이 교체를 제안", "old": "preserved", "new": "preserved"},
+      {"fact": "예상 도입 비용 3,000만 원", "old": "distorted_in_overview_but_preserved_in_key_points", "new": "preserved"},
+      {"fact": "예산 미승인", "old": "preserved_as_approval_needed", "new": "preserved"},
+      {"fact": "예산 승인 시 2027년 3월 도입 목표", "old": "preserved_in_key_points", "new": "preserved"},
+      {"fact": "계약 일정 미정", "old": "omitted_contract_not_specified", "new": "omitted"},
+      {"fact": "최대 4시간 업무 중단 예상", "old": "preserved", "new": "preserved"},
+      {"fact": "실제 중단 시간은 사전 시험 후 확정", "old": "preserved", "new": "preserved"},
+      {"fact": "도입 완료 전 기존 시스템 유지", "old": "omitted", "new": "preserved"}
+    ],
+    "old_omissions": 2,
+    "new_omissions": 1,
+    "old_distortions": ["개요가 도입 비용 및 일정은 미정이라고 서술. 원문에는 예상 비용 3,000만 원과 조건부 도입 목표가 있음. 계약 일정 미정과 도입 목표를 구별하지 못함."],
+    "new_distortions": [],
+    "old_elapsed_s": 26.55,
+    "new_elapsed_s": 31.44
+  },
+  "minutes": {
+    "facts": [
+      {"fact": "11월 240건, 10월 300건 대비 20% 감소", "old": "preserved", "new": "preserved"},
+      {"fact": "감소 원인 미확인", "old": "preserved", "new": "preserved"},
+      {"fact": "FAQ 개편안 검토, 도입 미결정", "old": "preserved", "new": "preserved"},
+      {"fact": "김민수가 반복 문의 유형 분석 및 공유", "old": "preserved", "new": "preserved"},
+      {"fact": "분석 공유 기한 12월 8일", "old": "preserved", "new": "preserved"},
+      {"fact": "응답시간 단축 효과 미정", "old": "preserved", "new": "preserved"},
+      {"fact": "개편 예산 미정", "old": "preserved", "new": "preserved"},
+      {"fact": "다음 회의 12월 10일", "old": "omitted", "new": "omitted"}
+    ],
+    "old_omissions": 1,
+    "new_omissions": 1,
+    "old_distortions": [],
+    "new_distortions": [],
+    "keyword_issue_new": "반복 문의 유형 분석은 원문의 연속 표현이 아니므로 pages가 빈 배열. 이전 버전에서는 발생하지 않음.",
+    "old_elapsed_s": 16.73,
+    "new_elapsed_s": 16.20
+  },
+  "conclusion": "이번 짧은 2문서 단일 비교에서는 보고서는 개선, 회의록의 누락·왜곡은 동률. 일반적인 품질 향상이나 긴 문서 개선은 입증하지 못함."
+}

@@ -30,7 +30,8 @@ class AIService:
     def ocr(self, png: bytes) -> tuple[str, str]:            # (텍스트, 모델 이름)
         raise NotImplementedError
 
-    def chat(self, llm: str, system: str, prompt: str, schema: dict | None = None) -> tuple[str, str]:
+    def chat(self, llm: str, system: str, prompt: str, schema: dict | None = None,
+             options: dict | None = None) -> tuple[str, str]:
         raise NotImplementedError
 
     def embed(self, texts: list[str]) -> tuple[list[list[float]], str]:
@@ -121,16 +122,21 @@ class LocalAI(AIService):
         g = self._call("ocr", spec, lambda c: c.generate(prompt, images=[png]))
         return g.text, spec.name
 
-    def chat(self, llm, system, prompt, schema=None):
+    def chat(self, llm, system, prompt, schema=None, options=None):
         llm = normalize_llm(llm)
         spec = self.llm_specs.get(llm)
         if spec is None:
             raise AIUnavailable(f"설정에 없는 LLM: {llm}")
-        opts = {}
+        opts = dict(options or {})
+        if spec.backend == "ollama" and "max_tokens" in opts:
+            opts["num_predict"] = opts.pop("max_tokens")          # Ollama 는 출력 상한을 num_predict 로만 읽는다
         if schema:
             opts["response_format"] = {"type": "json_schema",
                                        "json_schema": {"name": "result", "strict": True, "schema": schema}}
         g = self._call("chat", spec, lambda c: c.generate(prompt, system=system, options=opts))
+        limit, used = (options or {}).get("max_tokens"), getattr(g, "output_tokens", None)
+        if limit and used and used >= limit:
+            log.warning("LLM 출력이 상한(%d 토큰)에 닿아 잘렸을 수 있음: model=%s", limit, spec.name)
         return g.text, spec.name
 
     def embed(self, texts):
@@ -180,7 +186,7 @@ class FakeAI(AIService):
                 f"<BLOCK>text[10, 50, 500, 200]<FORK>이 텍스트는 가짜 OCR 결과입니다. 실제 모델을 연결하면 이미지의 글자가 나옵니다.\n"
                 f"문서 디지털화와 검색 품질 개선을 위한 예시 문장입니다."), "fake-ocr"
 
-    def chat(self, llm, system, prompt, schema=None):
+    def chat(self, llm, system, prompt, schema=None, options=None):
         time.sleep(self.delay_s)
         text = prompt.rsplit("[문서]", 1)[-1]   # 마지막 [문서] 표시 뒤가 실제 문서
         sents = [s.strip() for s in re.split(r"(?<=[.!?다])\s+", re.sub(r"\s+", " ", text)) if len(s.strip()) > 10]
@@ -193,7 +199,7 @@ class FakeAI(AIService):
             "overview": " ".join(sents[:2]) or "문서 내용이 짧습니다.",
             "key_points": [{"title": (common[i] if i < len(common) else f"항목 {i + 1}"),
                             "description": sents[i + 2] if i + 2 < len(sents) else "추가 설명 없음"} for i in range(3)],
-            "conclusion": sents[-1] if sents else "결론 없음",
+            "conclusion": "",
             "keywords": [{"word": w, "category": cats[i % 3]} for i, w in enumerate(common[:8])],
         }
         return json.dumps(result, ensure_ascii=False), "fake-llm"
