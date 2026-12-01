@@ -128,6 +128,8 @@ class LocalAI(AIService):
         if spec is None:
             raise AIUnavailable(f"설정에 없는 LLM: {llm}")
         opts = dict(options or {})
+        if spec.backend == "ollama" and "max_tokens" in opts:
+            opts["num_predict"] = opts.pop("max_tokens")          # Ollama 는 출력 상한을 num_predict 로만 읽는다
         if schema:
             opts["response_format"] = {"type": "json_schema",
                                        "json_schema": {"name": "result", "strict": True, "schema": schema}}

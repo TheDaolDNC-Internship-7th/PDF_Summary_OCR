@@ -61,3 +61,19 @@ def test_chat_passes_options_without_summary_defaults(monkeypatch, schema, optio
     assert options is None or "response_format" not in options
     if schema:
         assert captured["response_format"]["json_schema"]["schema"] == schema
+
+
+def test_chat_maps_max_tokens_to_num_predict_for_ollama(monkeypatch):
+    from types import SimpleNamespace
+
+    ai = make({"llm": {"local": {"name": "l", "backend": "ollama", "model": "gemma"}}})
+    captured = {}
+
+    class Client:
+        def generate(self, prompt, system, options):
+            captured.update(options)
+            return SimpleNamespace(text="{}")
+
+    monkeypatch.setattr(ai, "_call", lambda what, spec, fn: fn(Client()))
+    ai.chat("local", "system", "document", options={"max_tokens": 384})
+    assert captured == {"num_predict": 384}
