@@ -42,6 +42,8 @@ export default function App() {
   const [cfgError, setCfgError] = useState<string | null>(null)
   const [file, setFile] = useState<File | null>(null)
   const [fileError, setFileError] = useState<string | null>(null)
+  const [previewRequest, setPreviewRequest] = useState<{ status: 'idle' | 'loading' } | { status: 'error'; message: string }>({ status: 'idle' })
+  const savedRequest = useRef(0)
   const [preview, setPreview] = useState({ pages: 1, needsOcr: false })
   const [converted, setConverted] = useState<File | null>(null)   // HWP 를 변환한 PDF (업로드 후 미리보기용)
   const [summaryMode, setSummaryMode] = useState<SummaryMode>('default')       // 요약 방식: 기본 / 구간별
@@ -96,6 +98,8 @@ export default function App() {
       ?? (isHwp(f) && cfg?.hwp?.available === false ? HWP_UNAVAILABLE : null)
       ?? (isOffice(f) && cfg?.office?.available === false ? OFFICE_UNAVAILABLE : null)
     clearBlockLink()
+    savedRequest.current += 1
+    setPreviewRequest({ status: 'idle' })
     setFileError(err)
     setFile(err ? null : f)
     setConverted(null)
@@ -147,25 +151,45 @@ export default function App() {
   }
 
   const reset = () => {
+    savedRequest.current += 1
+    setPreviewRequest({ status: 'idle' })
     clearBlockLink()
     setFile(null); setConverted(null); setFileError(null); setResult(null); setJob({ stage: 'idle' }); setResultTab('summary')
   }
 
   /** 문서 목록에서 열기: 저장된 결과를 불러온다 (다시 요약하지 않음) */
   const openSaved = async (id: number, name: string) => {
+    const request = ++savedRequest.current
+    setFile(null)
+    setConverted(null)
+    setResult(null)
+    setPreviewRequest({ status: 'loading' })
     setTab('upload')
     clearBlockLink()
     setFileError(null)
     try {
       const detail = await api.detail(id)
+      if (request !== savedRequest.current) return
       setResult(detail.summary ? detail : null)
       if (detail.summary) setSummaryMode(detail.summary.mode ?? 'default')    // 저장된 결과의 요약 방식으로 맞춤
       setJob(detail.summary ? { stage: 'done', docId: id } : { stage: 'idle', docId: id })
       setResultTab('summary')
       // 원본 미리보기 (HWP 는 백엔드가 변환 PDF 를 준다). 실패해도 결과는 보임
       setConverted(null)
-      api.original(id, isHwp({ name }) || isOffice({ name }) ? pdfName(name) : name).then(setFile).catch(() => setFile(null))
+      try {
+        const original = await api.original(id, isHwp({ name }) || isOffice({ name }) ? pdfName(name) : name)
+        if (request !== savedRequest.current) return
+        setFile(original)
+        setPreviewRequest({ status: 'idle' })
+      } catch (e) {
+        if (request !== savedRequest.current) return
+        const error = toApiError(e)
+        setPreviewRequest({ status: 'error', message: error.code === 'HTTP_404' || error.code === 'NOT_FOUND'
+          ? '원본 파일을 찾을 수 없습니다' : '원본 파일을 불러오지 못했습니다. 잠시 후 다시 열어 주세요.' })
+      }
     } catch (e) {
+      if (request !== savedRequest.current) return
+      setPreviewRequest({ status: 'idle' })
       setJob({ stage: 'error', error: toApiError(e) })
     }
   }
@@ -213,7 +237,7 @@ export default function App() {
           <div className="workspace" ref={workspace} style={{ gridTemplateColumns: `${shownPreviewW}px 16px minmax(0, 1fr)` }}>
             <aside className="card preview-card">
               <PdfPreview key={previewFile ? `${previewFile.name}:${previewFile.size}:${previewFile.lastModified}` : 'none'}
-                file={previewFile} onInfo={converted ? undefined : setPreview}
+                request={previewRequest} file={previewFile} onInfo={converted ? undefined : setPreview}
                 // 결과가 화면에 있을 때만 블록을 원문과 잇는다 (다시 요약하는 중에는 눌러도 갈 곳이 없음)
                 onBlockHover={linkedDoc ? (block) => setHoveredBlock(block ? blockId(linkedDoc.document_id, block) : null) : undefined}
                 onBlockClick={linkedDoc ? (block) => {
