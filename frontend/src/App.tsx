@@ -32,6 +32,7 @@ function savedPreviewWidth(): number | null {
 
 type Job =
   | { stage: 'idle'; docId?: number }                                     // docId: 목록에서 연 '요약 전' 문서
+  | { stage: 'loading' }                                                 // 저장 문서 상세 조회 중에는 이전 문서 ID를 보유하지 않음
   | { stage: Stage; docId?: number; uploadPct: number; startedAt: number; progress?: ExtractProgress }
   | { stage: 'error'; docId?: number; error: ApiError }
   | { stage: 'done'; docId: number }
@@ -42,6 +43,8 @@ export default function App() {
   const [cfgError, setCfgError] = useState<string | null>(null)
   const [file, setFile] = useState<File | null>(null)
   const [fileError, setFileError] = useState<string | null>(null)
+  const [previewRequest, setPreviewRequest] = useState<{ status: 'idle' | 'loading' } | { status: 'error'; message: string }>({ status: 'idle' })
+  const savedRequest = useRef(0)
   const [preview, setPreview] = useState({ pages: 1, needsOcr: false })
   const [converted, setConverted] = useState<File | null>(null)   // HWP 를 변환한 PDF (업로드 후 미리보기용)
   const [summaryMode, setSummaryMode] = useState<SummaryMode>('default')       // 요약 방식: 기본 / 구간별
@@ -96,6 +99,8 @@ export default function App() {
       ?? (isHwp(f) && cfg?.hwp?.available === false ? HWP_UNAVAILABLE : null)
       ?? (isOffice(f) && cfg?.office?.available === false ? OFFICE_UNAVAILABLE : null)
     clearBlockLink()
+    savedRequest.current += 1
+    setPreviewRequest({ status: 'idle' })
     setFileError(err)
     setFile(err ? null : f)
     setConverted(null)
@@ -106,6 +111,7 @@ export default function App() {
 
   /** 요약하기 / 다시 시도. summaryOnly: 업로드가 이미 끝났으면 IF-02 만 다시 */
   const run = async (summaryOnly: boolean) => {
+    if (job.stage === 'loading') return
     let docId = summaryOnly ? job.docId : undefined
     const startedAt = Date.now()
     clearBlockLink()                                       // 같은 문서를 다시 요약해도 예전 블록 강조·이동이 남지 않게
@@ -147,25 +153,46 @@ export default function App() {
   }
 
   const reset = () => {
+    savedRequest.current += 1
+    setPreviewRequest({ status: 'idle' })
     clearBlockLink()
     setFile(null); setConverted(null); setFileError(null); setResult(null); setJob({ stage: 'idle' }); setResultTab('summary')
   }
 
   /** 문서 목록에서 열기: 저장된 결과를 불러온다 (다시 요약하지 않음) */
   const openSaved = async (id: number, name: string) => {
+    const request = ++savedRequest.current
+    setJob({ stage: 'loading' })
+    setFile(null)
+    setConverted(null)
+    setResult(null)
+    setPreviewRequest({ status: 'loading' })
     setTab('upload')
     clearBlockLink()
     setFileError(null)
     try {
       const detail = await api.detail(id)
+      if (request !== savedRequest.current) return
       setResult(detail.summary ? detail : null)
       if (detail.summary) setSummaryMode(detail.summary.mode ?? 'default')    // 저장된 결과의 요약 방식으로 맞춤
       setJob(detail.summary ? { stage: 'done', docId: id } : { stage: 'idle', docId: id })
       setResultTab('summary')
       // 원본 미리보기 (HWP 는 백엔드가 변환 PDF 를 준다). 실패해도 결과는 보임
       setConverted(null)
-      api.original(id, isHwp({ name }) || isOffice({ name }) ? pdfName(name) : name).then(setFile).catch(() => setFile(null))
+      try {
+        const original = await api.original(id, isHwp({ name }) || isOffice({ name }) ? pdfName(name) : name)
+        if (request !== savedRequest.current) return
+        setFile(original)
+        setPreviewRequest({ status: 'idle' })
+      } catch (e) {
+        if (request !== savedRequest.current) return
+        const error = toApiError(e)
+        setPreviewRequest({ status: 'error', message: error.code === 'HTTP_404' || error.code === 'NOT_FOUND'
+          ? '원본 파일을 찾을 수 없습니다' : '원본 파일을 불러오지 못했습니다. 잠시 후 다시 열어 주세요.' })
+      }
     } catch (e) {
+      if (request !== savedRequest.current) return
+      setPreviewRequest({ status: 'idle' })
       setJob({ stage: 'error', error: toApiError(e) })
     }
   }
@@ -182,10 +209,12 @@ export default function App() {
   const doneMode = result?.summary?.mode ?? 'default'
   const modeChanged = job.stage === 'done' && summaryMode !== doneMode
   const linkedDoc = job.stage === 'done' ? result : null
-  const canSubmit = !busy && (!!file || job.docId !== undefined) && !shownFileError && (job.stage !== 'done' || modeChanged)
-  const blockedReason = busy ? '처리 중입니다'
+  const savedLoading = job.stage === 'loading'
+  const docId = 'docId' in job ? job.docId : undefined
+  const canSubmit = !savedLoading && !busy && (!!file || docId !== undefined) && !shownFileError && (job.stage !== 'done' || modeChanged)
+  const blockedReason = savedLoading ? '문서를 불러오는 중입니다' : busy ? '처리 중입니다'
     : job.stage === 'done' && !modeChanged ? "이미 이 방식으로 요약했습니다. 요약 방식을 바꾸거나 '새 문서 요약'으로 새로 시작하세요"
-    : !file && job.docId === undefined ? '파일을 먼저 선택하세요' : shownFileError ? '선택한 파일을 사용할 수 없습니다' : null
+    : !file && docId === undefined ? '파일을 먼저 선택하세요' : shownFileError ? '선택한 파일을 사용할 수 없습니다' : null
 
   return (
     <div className="app">
@@ -208,12 +237,12 @@ export default function App() {
             summaryMode={summaryMode} onSummaryMode={setSummaryMode}
             // 업로드가 끝난 문서(목록에서 연 요약 전 문서, 요약 실패 후 모델을 바꾼 경우)는 요약(IF-02)만 다시
             // 결과 화면에서 요약 방식만 바꾼 경우도 업로드 없이 요약만 다시
-            onSubmit={() => run(job.docId !== undefined && (job.stage === 'idle' || job.stage === 'error' || job.stage === 'done'))}
+            onSubmit={() => run(docId !== undefined && (job.stage === 'idle' || job.stage === 'error' || job.stage === 'done'))}
           />
           <div className="workspace" ref={workspace} style={{ gridTemplateColumns: `${shownPreviewW}px 16px minmax(0, 1fr)` }}>
             <aside className="card preview-card">
               <PdfPreview key={previewFile ? `${previewFile.name}:${previewFile.size}:${previewFile.lastModified}` : 'none'}
-                file={previewFile} onInfo={converted ? undefined : setPreview}
+                request={previewRequest} file={previewFile} onInfo={converted ? undefined : setPreview}
                 // 결과가 화면에 있을 때만 블록을 원문과 잇는다 (다시 요약하는 중에는 눌러도 갈 곳이 없음)
                 onBlockHover={linkedDoc ? (block) => setHoveredBlock(block ? blockId(linkedDoc.document_id, block) : null) : undefined}
                 onBlockClick={linkedDoc ? (block) => {
@@ -224,6 +253,7 @@ export default function App() {
             </aside>
             <Splitter width={shownPreviewW} min={PREVIEW_MIN} max={maxPreviewW} defaultWidth={autoPreviewW} onChange={changePreviewW} />
             <main className="card result-card">
+              {savedLoading && <div className="placeholder" role="status">문서 불러오는 중…</div>}
               {job.stage === 'idle' && !result && (
                 <div className="placeholder">
                   {job.docId !== undefined ? '아직 요약하지 않은 문서입니다. 요약하기를 누르세요.'

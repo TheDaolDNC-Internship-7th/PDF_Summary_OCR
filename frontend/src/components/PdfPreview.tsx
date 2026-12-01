@@ -54,7 +54,8 @@ function ZoomButton({ onClick }: { onClick: () => void }) {
   )
 }
 
-export function PdfPreview({ file, onInfo, overlayPages, onBlockHover, onBlockClick }: {
+export function PdfPreview({ request, file, onInfo, overlayPages, onBlockHover, onBlockClick }: {
+  request?: { status: 'idle' | 'loading' } | { status: 'error'; message: string }
   file: File | null
   onInfo?: (i: { pages: number; needsOcr: boolean }) => void
   /** 추출 결과 쪽들 — 있으면 현재 쪽의 블록을 겹쳐 보여준다 */
@@ -156,6 +157,8 @@ export function PdfPreview({ file, onInfo, overlayPages, onBlockHover, onBlockCl
     return () => { alive = false }
   }, [doc, current])
 
+  if (request?.status === 'error') return <div className="preview empty" role="alert">{request.message}</div>
+  if (request?.status === 'loading') return <div className="preview empty" role="status">원본 파일 불러오는 중…</div>
   if (!file) return <div className="preview empty">PDF 미리보기</div>
   if (error) return <div className="preview empty">{error}</div>
   if (isHwp(file) || isOffice(file)) {
