@@ -6,7 +6,10 @@ import { categoryColors, firstOccurrences } from '../lib/keywords'
 import { splitTableSegments, type MdSeg } from '../lib/markdown'
 import { Highlighted } from './Highlighted'
 
-export function KeywordView({ doc }: { doc: DocumentDetail }) {
+export function KeywordView({ doc, activeBlock }: {
+  doc: DocumentDetail
+  activeBlock?: string | null
+}) {
   const [selected, setSelected] = useState<number | null>(null)
   // 키워드가 많거나 폭이 좁으면 두 줄까지만 보이고 '모두 보기'로 펼친다 (원문·요약문이 밀려 내려가지 않게)
   const chipsRef = useRef<HTMLDivElement>(null)
@@ -117,7 +120,7 @@ export function KeywordView({ doc }: { doc: DocumentDetail }) {
               <section key={p.page_no} id={`orig-page-${p.page_no}`} className={`page-text${flash?.page === p.page_no ? ' flash' : ''}`}>
                 <div className="page-label">p.{p.page_no}{p.source === 'ocr' && <span className="badge">OCR</span>}</div>
                 {orig[pi].map((b, bi) => (
-                  <div key={bi} className={b.type ? `ocr-block ocr-${b.type.toLowerCase()}` : 'pre'}>
+                  <div key={bi} className={`${b.type ? `ocr-block ocr-${b.type.toLowerCase()}` : 'pre'}${activeBlock === `${doc.document_id}:${p.page_no}:${bi}` ? ' block-linked' : ''}`}>
                     {b.type && <span className="badge block-type">{blockLabel(b.type)}</span>}
                     {b.rescued && <span className="badge rescued" title="그림 읽기 모델(Surya)이 그래프·표에서 읽은 내용 — 수치는 원본과 확인하세요">그림 판독</span>}
                     {b.segs.length === 0 && b.type ? (

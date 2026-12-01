@@ -53,26 +53,32 @@ function ZoomButton({ onClick }: { onClick: () => void }) {
   )
 }
 
-export function PdfPreview({ file, onInfo, overlayPages }: {
+export function PdfPreview({ file, onInfo, overlayPages, onBlockHover }: {
   file: File | null
   onInfo?: (i: { pages: number; needsOcr: boolean }) => void
   /** 추출 결과 쪽들 — 있으면 현재 쪽의 블록을 겹쳐 보여준다 */
+  onBlockHover?: (block: string | null) => void
   overlayPages?: PageText[] | null
 }) {
   const [showBlocks, setShowBlocks] = useState(true)
   const overlay = (pageNo: number) => {
     if (!showBlocks || !overlayPages) return null
-    const blocks = overlayPages.find((p) => p.page_no === pageNo)?.blocks?.filter((b) => b.bbox) ?? []
+    const blocks = overlayPages.find((p) => p.page_no === pageNo)?.blocks ?? []
     if (!blocks.length) return null
     return (
-      <div className="block-overlay" aria-hidden="true">
+      <div className="block-overlay">
         {blocks.map((b, i) => {
+          if (!b.bbox) return null
           const [x1, y1, x2, y2] = b.bbox!
           return (
-            <div key={i} className={`block-box bbox-${b.type.toLowerCase()}`} title={`${i + 1} · ${b.type}`}
+            <button type="button" key={i} className={`block-box bbox-${b.type.toLowerCase()}`} title={`${i + 1} · ${b.type}`}
+              onFocus={() => onBlockHover?.(`${pageNo}:${i}`)}
+              onBlur={() => onBlockHover?.(null)}
+              onMouseEnter={() => onBlockHover?.(`${pageNo}:${i}`)}
+              onMouseLeave={() => onBlockHover?.(null)}
               style={{ left: `${x1 / 10}%`, top: `${y1 / 10}%`, width: `${(x2 - x1) / 10}%`, height: `${(y2 - y1) / 10}%` }}>
               <span className="block-num">{i + 1}</span>
-            </div>
+            </button>
           )
         })}
       </div>
@@ -80,7 +86,7 @@ export function PdfPreview({ file, onInfo, overlayPages }: {
   }
   const overlayToggle = overlayPages?.some((p) => (p.blocks ?? []).some((b) => b.bbox)) ? (
     <label className="muted small overlay-toggle" title="추출한 블록의 경계와 읽기 순서 표시">
-      <input type="checkbox" checked={showBlocks} onChange={(e) => setShowBlocks(e.target.checked)} /> 블록 표시
+      <input type="checkbox" checked={showBlocks} onChange={(e) => { setShowBlocks(e.target.checked); onBlockHover?.(null) }} /> 블록 표시
     </label>
   ) : null
   const [doc, setDoc] = useState<PDFDocumentProxy | null>(null)
@@ -141,7 +147,7 @@ export function PdfPreview({ file, onInfo, overlayPages }: {
 
   if (!isPdf(file)) {
     return (
-      <div className="preview">
+      <div className="preview" onMouseLeave={() => onBlockHover?.(null)}>
         {imgUrl ? (
           <div className="preview-main">
             <ZoomButton onClick={() => setZoom(true)} />
@@ -157,10 +163,10 @@ export function PdfPreview({ file, onInfo, overlayPages }: {
   }
 
   return (
-    <div className="preview">
+    <div className="preview" onMouseLeave={() => onBlockHover?.(null)}>
       <div className="thumbs" ref={setThumbsBox}>
         {doc && Array.from({ length: doc.numPages }, (_, i) => (
-          <Thumb key={i} doc={doc} pageNo={i + 1} active={current === i + 1} onClick={() => setCurrent(i + 1)} root={thumbsBox} />
+          <Thumb key={i} doc={doc} pageNo={i + 1} active={current === i + 1} onClick={() => { onBlockHover?.(null); setCurrent(i + 1) }} root={thumbsBox} />
         ))}
       </div>
       <div className="preview-main">
@@ -173,9 +179,9 @@ export function PdfPreview({ file, onInfo, overlayPages }: {
         </div>
         {doc && (
           <div className="pager">
-            <button className="btn sm" disabled={current <= 1} onClick={() => setCurrent((c) => c - 1)}>‹</button>
+            <button className="btn sm" disabled={current <= 1} onClick={() => { onBlockHover?.(null); setCurrent((c) => c - 1) }}>‹</button>
             <span>{current} / {doc.numPages}</span>
-            <button className="btn sm" disabled={current >= doc.numPages} onClick={() => setCurrent((c) => c + 1)}>›</button>
+            <button className="btn sm" disabled={current >= doc.numPages} onClick={() => { onBlockHover?.(null); setCurrent((c) => c + 1) }}>›</button>
           </div>
         )}
       </div>

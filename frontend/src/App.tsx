@@ -47,6 +47,7 @@ export default function App() {
   const [job, setJob] = useState<Job>({ stage: 'idle' })
   const [result, setResult] = useState<DocumentDetail | null>(null)
   const [resultTab, setResultTab] = useState<'summary' | 'keywords'>('summary')
+  const [hoveredBlock, setHoveredBlock] = useState<string | null>(null)
   const [toast, setToast] = useState<string | null>(null)
   const [previewW, setPreviewW] = useState(savedPreviewWidth)
   const [maxPreviewW, setMaxPreviewW] = useState(900)
@@ -139,12 +140,14 @@ export default function App() {
   }
 
   const reset = () => {
+    setHoveredBlock(null)
     setFile(null); setConverted(null); setFileError(null); setResult(null); setJob({ stage: 'idle' }); setResultTab('summary')
   }
 
   /** 문서 목록에서 열기: 저장된 결과를 불러온다 (다시 요약하지 않음) */
   const openSaved = async (id: number, name: string) => {
     setTab('upload')
+    setHoveredBlock(null)
     setFileError(null)
     try {
       const detail = await api.detail(id)
@@ -203,6 +206,7 @@ export default function App() {
             <aside className="card preview-card">
               <PdfPreview key={previewFile ? `${previewFile.name}:${previewFile.size}:${previewFile.lastModified}` : 'none'}
                 file={previewFile} onInfo={converted ? undefined : setPreview}
+                onBlockHover={(block) => setHoveredBlock(block && result ? `${result.document_id}:${block}` : null)}
                 overlayPages={result && previewFile && (previewFile.name === result.file_name || previewFile === converted) ? result.pages : null} />
             </aside>
             <Splitter width={shownPreviewW} min={PREVIEW_MIN} max={maxPreviewW} defaultWidth={autoPreviewW} onChange={changePreviewW} />
@@ -224,7 +228,7 @@ export default function App() {
                     <button className={resultTab === 'summary' ? 'active' : ''} onClick={() => setResultTab('summary')}>요약</button>
                     <button className={resultTab === 'keywords' ? 'active' : ''} onClick={() => setResultTab('keywords')}>키워드</button>
                   </div>
-                  {resultTab === 'summary' ? <SummaryView doc={result} onNew={reset} /> : <KeywordView doc={result} />}
+                  {resultTab === 'summary' ? <SummaryView doc={result} onNew={reset} /> : <KeywordView doc={result} activeBlock={hoveredBlock} />}
                 </>
               )}
             </main>
