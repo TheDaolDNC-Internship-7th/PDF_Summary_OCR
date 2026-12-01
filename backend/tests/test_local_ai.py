@@ -77,3 +77,12 @@ def test_chat_maps_max_tokens_to_num_predict_for_ollama(monkeypatch):
     monkeypatch.setattr(ai, "_call", lambda what, spec, fn: fn(Client()))
     ai.chat("local", "system", "document", options={"max_tokens": 384})
     assert captured == {"num_predict": 384}
+
+
+def test_chat_warns_when_output_hits_token_limit(monkeypatch, caplog):
+    from types import SimpleNamespace
+
+    ai = make({})
+    monkeypatch.setattr(ai, "_call", lambda what, spec, fn: SimpleNamespace(text="- 잘린 메", output_tokens=384))
+    ai.chat("local", "system", "document", options={"max_tokens": 384})
+    assert "잘렸을 수 있음" in caplog.text

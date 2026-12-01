@@ -134,6 +134,9 @@ class LocalAI(AIService):
             opts["response_format"] = {"type": "json_schema",
                                        "json_schema": {"name": "result", "strict": True, "schema": schema}}
         g = self._call("chat", spec, lambda c: c.generate(prompt, system=system, options=opts))
+        limit, used = (options or {}).get("max_tokens"), getattr(g, "output_tokens", None)
+        if limit and used and used >= limit:
+            log.warning("LLM 출력이 상한(%d 토큰)에 닿아 잘렸을 수 있음: model=%s", limit, spec.name)
         return g.text, spec.name
 
     def embed(self, texts):
