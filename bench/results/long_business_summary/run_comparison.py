@@ -15,6 +15,8 @@ from app.services.ai import LocalAI
 from app.services import summarize as service
 
 DEST = Path(__file__).resolve().parent
+# settings.json에 기록된 프롬프트 개편 전 기준. HEAD가 바뀌어도 비교 대상을 유지한다.
+OLD_REVISION = "0bf40532bc9b6488ae034190fd3e1c55ea775851"
 FACTS = [
     (1, "2025년 유지보수 비용은 1,000만 원, 2026년은 1,500만 원이다."),
     (1, "정보지원팀은 노후 시스템 교체를 제안했으며 교체 결정은 아직 확정되지 않았다."),
@@ -67,13 +69,13 @@ if __name__ == "__main__":
     cfg = config.load()
     chunks = service.split_chunks(pages, cfg['summary']['chunk_chars'])
     print(json.dumps({"input_chars": sum(len(p['text']) for p in pages), "chunks": [(w, len(t)) for w, t in chunks]}), flush=True)
-    old_source = subprocess.check_output(['git', 'show', 'HEAD:backend/app/services/summarize.py'], text=True)
+    old_source = subprocess.check_output(['git', 'show', f'{OLD_REVISION}:backend/app/services/summarize.py'], text=True)
     old = {target.id: ast.literal_eval(node.value)
            for node in ast.parse(old_source).body if isinstance(node, ast.Assign)
            for target in node.targets if isinstance(target, ast.Name)
            and target.id in ('SYSTEM', 'FINAL_PROMPT', 'CHUNK_PROMPT')}
     new = {key: getattr(service, key) for key in old}
-    dump('settings.json', {"old_revision": subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip(),
+    dump('settings.json', {"old_revision": OLD_REVISION,
                           "old_prompts": old, "new_prompts": new,
                           "llm": cfg['ai']['llm']['local'], "summary": cfg['summary'],
                           "method": "one run each; old key_points=3~5; new key_points=3~7; same six-page synthetic text; no OCR; no production DB"})
@@ -86,11 +88,11 @@ if __name__ == "__main__":
         calls = []
         original_chat = ai.chat
 
-        def capture(llm, system, prompt, schema=None):
+        def capture(llm, system, prompt, schema=None, options=None):
             start = time.perf_counter()
-            output, model = original_chat(llm, system, prompt, schema)
+            output, model = original_chat(llm, system, prompt, schema, options=options)
             calls.append({"stage": "final" if schema else "notes", "system": system,
-                          "prompt": prompt, "output": output, "elapsed_s": time.perf_counter() - start})
+                          "prompt": prompt, "options": dict(options or {}), "output": output, "elapsed_s": time.perf_counter() - start})
             dump(f'{version}_calls.json', calls)
             print(f'{version} {calls[-1]["stage"]} {len(calls)}: {calls[-1]["elapsed_s"]:.1f}s', flush=True)
             return output, model
