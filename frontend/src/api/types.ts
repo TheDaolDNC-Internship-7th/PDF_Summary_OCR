@@ -39,7 +39,7 @@ export interface DocumentDetail {            // IF-04
   document_id: number
   file_name: string
   file_size: number
-  file_type: string            // pdf | image | hwp
+  file_type: string            // pdf | image | hwp | office
   page_count: number
   ocr_used: boolean
   ocr_model: string | null
@@ -74,6 +74,7 @@ export interface ClientConfig {
   max_pages?: number
   image_ocr_default?: boolean                        // '그림 속 글자도 읽기' 기본값                                 // 문서당 최대 쪽수 (넘으면 업로드 거절)
   hwp?: { available: boolean; detail: string }      // HWP 변환기(rhwp) 준비 여부
+  office?: { available: boolean; detail: string }   // Office 변환기(soffice) 준비 여부
   ai: {
     mode: 'local' | 'fake'
     ocr: ModelState[]

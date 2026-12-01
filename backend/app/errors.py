@@ -23,7 +23,7 @@ class AppError(Exception):
 
 class InvalidFileType(AppError):
     status, code, msg_id = 415, "INVALID_FILE_TYPE", "MSG-01"
-    message = "지원하지 않는 파일 형식입니다. PDF·이미지·HWP 파일만 업로드할 수 있습니다."
+    message = "지원하지 않는 파일 형식입니다. PDF·이미지·HWP·Office 파일만 업로드할 수 있습니다."
 
 
 class FileTooLarge(AppError):

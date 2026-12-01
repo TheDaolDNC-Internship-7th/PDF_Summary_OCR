@@ -46,8 +46,14 @@ try {
 
   // MSG-01: 허용되지 않은 형식
   const input = page.locator('input[type=file]')
+  await input.setInputFiles({ name: 'memo.txt', mimeType: 'text/plain', buffer: Buffer.from('x') })
+  check('MSG-01 형식 오류', await page.getByText('PDF·이미지·HWP·Office 파일만').isVisible())
+
+  // Office: 서버에 변환기(LibreOffice)가 없으면 고를 때 바로 안내 (있으면 통과로 둔다)
   await input.setInputFiles({ name: 'memo.docx', mimeType: 'application/octet-stream', buffer: Buffer.from('x') })
-  check('MSG-01 형식 오류', await page.getByText('PDF·이미지·HWP 파일만').isVisible())
+  const officeOk = cfgRes.office?.available === true
+  check('Office 변환기 없음 안내', officeOk || await page.getByText('Office 변환기(LibreOffice)가 설치되지 않아').isVisible(),
+    officeOk ? '변환기 있음 — 건너뜀' : '')
 
   // 정상 PDF 선택 → 미리보기
   await input.setInputFiles(path.join(SAMPLES, 'ko_report.pdf'))

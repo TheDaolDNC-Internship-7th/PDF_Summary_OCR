@@ -11,7 +11,7 @@ CREATE TABLE IF NOT EXISTS documents (
     file_name   VARCHAR(255) NOT NULL,
     stored_path TEXT         NOT NULL UNIQUE,                 -- data/uploads/{uuid}.{확장자}
     file_size   INTEGER      NOT NULL CHECK (file_size > 0),
-    file_type   VARCHAR(10)  NOT NULL CHECK (file_type IN ('pdf', 'image', 'hwp')),   -- hwp = .hwp/.hwpx (PDF 로 변환해 처리)
+    file_type   VARCHAR(10)  NOT NULL CHECK (file_type IN ('pdf', 'image', 'hwp', 'office')),   -- hwp = .hwp/.hwpx, office = docx/xlsx/pptx (PDF 로 변환해 처리)
     page_count  INTEGER      NOT NULL CHECK (page_count > 0),
     ocr_used    BOOLEAN      NOT NULL DEFAULT FALSE,
     ocr_model   VARCHAR(100),
@@ -29,6 +29,17 @@ BEGIN
                      AND pg_get_constraintdef(oid) LIKE '%hwp%') THEN
         ALTER TABLE documents DROP CONSTRAINT IF EXISTS documents_file_type_check;
         ALTER TABLE documents ADD CONSTRAINT documents_file_type_check CHECK (file_type IN ('pdf', 'image', 'hwp'));
+    END IF;
+END $$;
+-- Office: file_type 에 'office' 허용 (위와 같은 패턴).
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint
+                   WHERE conrelid = 'documents'::regclass AND conname = 'documents_file_type_check'
+                     AND pg_get_constraintdef(oid) LIKE '%office%') THEN
+        ALTER TABLE documents DROP CONSTRAINT IF EXISTS documents_file_type_check;
+        ALTER TABLE documents ADD CONSTRAINT documents_file_type_check
+            CHECK (file_type IN ('pdf', 'image', 'hwp', 'office'));
     END IF;
 END $$;
 CREATE INDEX IF NOT EXISTS ix_documents_file_name_trgm ON documents USING gin (file_name gin_trgm_ops);

@@ -14,13 +14,22 @@
 """
 from __future__ import annotations
 
+import json
+import logging
 import re
+import subprocess
+import sys
 from collections import Counter
 from dataclasses import dataclass, field
+from pathlib import Path
+from types import SimpleNamespace
 
 import pymupdf
 
 from model_bench.routing import blocks_from_lines
+
+log = logging.getLogger("pdfbrief.pdf_layout")
+_TABLE_WORKER_TIMEOUT = 60
 
 _BROKEN = re.compile(r"[�-\x00-\x08\x0b\x0c\x0e-\x1f]")
 
@@ -132,14 +141,47 @@ def _table_markdown(table, lines: list[tuple]) -> str | None:
     return "\n".join(md + ["| " + " | ".join(r) + " |" for r in rows[1:]])
 
 
+def _run_table_worker(argv: list[str], pdf_bytes: bytes, timeout_s: float) -> list:
+    """표 탐색 자식 프로세스 실행 → [{bbox, rows}]. 죽으면(세그폴트 포함) []."""
+    try:
+        p = subprocess.run(argv, input=pdf_bytes, capture_output=True, timeout=timeout_s)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        log.warning("table worker failed: %s", e)
+        return []
+    if p.returncode != 0:
+        log.warning("table worker died rc=%s: 표 탐색 건너뜀", p.returncode)
+        return []
+    try:
+        found = json.loads(p.stdout.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return []
+    return [SimpleNamespace(bbox=t["bbox"],
+                            rows=[SimpleNamespace(cells=r) for r in t["rows"]]) for t in found]
+
+
+def _safe_find_tables(page: pymupdf.Page) -> list:
+    """find_tables() 는 특정 PDF 에서 세그폴트를 낸다 (실측: LibreOffice 변환본).
+    벡터 선이 있는 쪽만 별도 프로세스로 격리 실행하고, 실패하면 표 없이 진행한다."""
+    try:
+        drawings = page.get_drawings()
+    except Exception:
+        return []
+    if not any(d.get("items") for d in drawings):
+        return []                                               # 벡터 선 없음 → 선 표 없음
+    try:
+        pdf_bytes = page.parent.tobytes()
+        pageno = page.number
+    except Exception:
+        return []
+    worker = str(Path(__file__).with_name("_tables_child.py"))
+    return _run_table_worker([sys.executable, worker, str(pageno)], pdf_bytes, _TABLE_WORKER_TIMEOUT)
+
+
 def text_blocks(page: pymupdf.Page, regions: list[pymupdf.Rect] | None = None) -> list[dict] | None:
     """읽기 순서 블록 (제목·본문·표). 선으로 그린 표는 마크다운 표 블록 하나로 (화면이 표로 그림).
     regions 는 내용 빈 image 블록으로 세로 위치에 끼워 넣는다."""
     lines = [ln for b in page_lines(page) for ln in b]
-    try:
-        tables = page.find_tables().tables
-    except Exception:
-        tables = []
+    tables = _safe_find_tables(page)
     md_tables = []                                             # (bbox, 마크다운) — 표로 바꾼 칸의 줄은 본문에서 뺀다
     for t in tables:
         md = _table_markdown(t, lines)

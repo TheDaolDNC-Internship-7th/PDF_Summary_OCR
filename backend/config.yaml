@@ -20,7 +20,8 @@ storage:
 
 upload:
   max_mb: 20                 # FR-01 최대 크기
-  allowed_exts: [".pdf", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".hwp", ".hwpx"]
+  allowed_exts: [".pdf", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".hwp", ".hwpx",
+                 ".docx", ".xlsx", ".pptx", ".doc", ".xls", ".ppt"]
 
 extract:
   min_text_chars: 20         # 페이지 텍스트 레이어가 이보다 짧으면 스캔 페이지로 보고 OCR (FR-04)
@@ -49,6 +50,10 @@ hwp:
   profile: print           # 인쇄 등가 출력 (편집용 표시 억제)
   backend: svg             # direct 는 native-skia 빌드 필요
   font_paths: []           # 추가 한글 폰트 경로 (없으면 시스템 폰트 + rhwp 자동 공급)
+
+office:
+  bin: ""                  # 비우면 자동 설치 탐색 → PATH 의 soffice (환경변수 OFFICE_BIN 우선)
+  timeout_s: 180           # 변환 1회 제한 시간. 넘으면 MSG-03
 
 ai:
   mode: local                # local | fake (fake = 모델 없이 고정 응답, 화면/API 개발용). 환경변수 PDFBRIEF_FAKE_AI=1 이 우선

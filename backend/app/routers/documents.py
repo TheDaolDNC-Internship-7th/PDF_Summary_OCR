@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, Response, StreamingResponse
 from .. import config, db
 from ..errors import AppError, NotFound
 from ..schemas import (DocumentDetail, ListItem, ListResponse, SummaryRequest, SummaryResponse, UploadResponse)
-from ..services import export, extract, hwp, search, summarize
+from ..services import export, extract, hwp, office, search, summarize
 from ..services.ai import normalize_llm
 
 router = APIRouter(prefix="/api/documents", tags=["documents"])
@@ -42,7 +42,7 @@ def _store_upload(cfg: dict, data: bytes, name: str, kind: str, ex: extract.Extr
     up_dir.mkdir(parents=True, exist_ok=True)
     stored = up_dir / f"{uuid.uuid4().hex}{Path(name).suffix.lower()}"
     stored.write_bytes(data)                                  # 원본은 항상 그대로 보관
-    if converted is not None:                                 # HWP: 변환 PDF 를 <uuid>.pdf 로 함께 저장 (미리보기용)
+    if converted is not None:                                 # HWP·Office: 변환 PDF 를 <uuid>.pdf 로 함께 저장 (미리보기용)
         extract.preview_path(stored, kind).write_bytes(converted)
     doc_id = db.create_document(name, stored, len(data), kind, pages, ocr_model, round(took, 2))
     ocr_pages = [p["page_no"] for p in pages if p["source"] == "ocr" or p.get("ocr_regions")]
@@ -137,16 +137,17 @@ def detail(doc_id: int):
         keywords=db.get_keywords(doc_id), llm=s["llm"] if s else None, llm_model=s["llm_model"] if s else None)
 
 
-@router.get("/{doc_id}/file", summary="미리보기용 파일 (PDF·이미지는 원본, HWP 는 변환 PDF)")
+@router.get("/{doc_id}/file", summary="미리보기용 파일 (PDF·이미지는 원본, HWP·Office 는 변환 PDF)")
 def original(doc_id: int):
     d = _doc_or_404(doc_id)
     path = Path(d["stored_path"])
-    if d["file_type"] == "hwp":
-        pdf = extract.preview_path(path, "hwp")
+    if d["file_type"] in ("hwp", "office"):
+        conv = hwp.to_pdf if d["file_type"] == "hwp" else office.to_pdf
+        pdf = extract.preview_path(path, d["file_type"])
         if not pdf.exists():                                  # 사이드카가 없으면(예: 수동 삭제) 지금 변환해 저장
             if not path.exists():
                 raise NotFound("원본 파일이 없음")
-            pdf.write_bytes(hwp.to_pdf(path.read_bytes(), path.suffix, config.get())[0])
+            pdf.write_bytes(conv(path.read_bytes(), path.suffix, config.get())[0])
         return FileResponse(pdf, media_type="application/pdf", filename=f"{Path(d['file_name']).stem}.pdf")
     if not path.exists():
         raise NotFound("원본 파일이 없음")

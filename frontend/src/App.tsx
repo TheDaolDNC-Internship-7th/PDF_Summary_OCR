@@ -14,8 +14,8 @@ import { Splitter } from './components/Splitter'
 import { SummaryView } from './components/SummaryView'
 import { UploadCard } from './components/UploadCard'
 import { blockId } from './lib/blocks'
-import { DEFAULT_EXTS, checkFile, isHwp, pdfName } from './lib/files'
-import { HWP_UNAVAILABLE, MSG } from './messages'
+import { DEFAULT_EXTS, checkFile, isHwp, isOffice, pdfName } from './lib/files'
+import { HWP_UNAVAILABLE, OFFICE_UNAVAILABLE, MSG } from './messages'
 
 // 미리보기 칸 폭 (Splitter) — 브라우저에 저장해 새로고침해도 유지
 const PREVIEW_DEFAULT = 380
@@ -92,7 +92,9 @@ export default function App() {
 
   const chooseFile = (f: File) => {
     // 고르는 즉시 형식·크기 검사 (MSG-01/02). HWP 는 서버에 변환기가 없으면 미리 막는다
-    const err = checkFile(f, allowed, maxMb) ?? (isHwp(f) && cfg?.hwp?.available === false ? HWP_UNAVAILABLE : null)
+    const err = checkFile(f, allowed, maxMb)
+      ?? (isHwp(f) && cfg?.hwp?.available === false ? HWP_UNAVAILABLE : null)
+      ?? (isOffice(f) && cfg?.office?.available === false ? OFFICE_UNAVAILABLE : null)
     clearBlockLink()
     setFileError(err)
     setFile(err ? null : f)
@@ -119,7 +121,7 @@ export default function App() {
             ? { ...j, stage: 'extracting', progress: p } : j)),
         })
         docId = up.document_id
-        if (isHwp(file)) {                                   // 변환 PDF 로 미리보기 교체 (실패해도 요약은 계속)
+        if (isHwp(file) || isOffice(file)) {                 // 변환 PDF 로 미리보기 교체 (실패해도 요약은 계속)
           api.original(up.document_id, pdfName(file.name)).then(setConverted).catch(() => undefined)
         }
       }
@@ -162,7 +164,7 @@ export default function App() {
       setResultTab('summary')
       // 원본 미리보기 (HWP 는 백엔드가 변환 PDF 를 준다). 실패해도 결과는 보임
       setConverted(null)
-      api.original(id, isHwp({ name }) ? pdfName(name) : name).then(setFile).catch(() => setFile(null))
+      api.original(id, isHwp({ name }) || isOffice({ name }) ? pdfName(name) : name).then(setFile).catch(() => setFile(null))
     } catch (e) {
       setJob({ stage: 'error', error: toApiError(e) })
     }
@@ -174,7 +176,7 @@ export default function App() {
   const pageLimitError = file && !converted && preview.pages > maxPages
     ? `문서가 너무 깁니다 (${preview.pages}쪽). ${maxPages}쪽 이하 문서만 처리할 수 있습니다.` : null
   const shownFileError = fileError ?? pageLimitError
-  const extractKind: ExtractKind = file && isHwp(file) ? 'hwp' : preview.needsOcr ? 'ocr' : 'text'
+  const extractKind: ExtractKind = file && isHwp(file) ? 'hwp' : file && isOffice(file) ? 'office' : preview.needsOcr ? 'ocr' : 'text'
 
   // 결과가 나온 뒤에도 요약 방식을 바꾸면 같은 문서를 그 방식으로 다시 요약할 수 있다 (업로드 없이 IF-02 만)
   const doneMode = result?.summary?.mode ?? 'default'

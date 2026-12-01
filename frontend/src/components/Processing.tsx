@@ -12,20 +12,23 @@ const STEPS: { key: Stage; done: string }[] = [
   { key: 'summarizing', done: '요약 완료' },
 ]
 
-/** 추출 단계에서 하는 일: 텍스트 레이어 읽기 / OCR / 한글 문서 변환 */
-export type ExtractKind = 'text' | 'ocr' | 'hwp'
+/** 추출 단계에서 하는 일: 텍스트 레이어 읽기 / OCR / 한글·Office 문서 변환 */
+export type ExtractKind = 'text' | 'ocr' | 'hwp' | 'office'
 const EXTRACT_LABEL: Record<ExtractKind, string> = {
-  text: '텍스트 추출 중…', ocr: 'OCR 인식 중…', hwp: '한글(HWP) 문서 변환 중…',
+  text: '텍스트 추출 중…', ocr: 'OCR 인식 중…', hwp: '한글(HWP) 문서 변환 중…', office: 'Office 문서 변환 중…',
 }
 
 /** 백엔드가 알려 주는 추출 진행 단계 (IF-01 ?stream=1) */
 const STEP_LABEL: Record<string, string> = {
-  convert: '한글(HWP) 문서 변환 중', text: '텍스트 읽는 중', ocr: '글자 인식(OCR) 중', figures: '그림·표 읽는 중',
+  text: '텍스트 읽는 중', ocr: '글자 인식(OCR) 중', figures: '그림·표 읽는 중',
+}
+const CONVERT_LABEL: Record<string, string> = {
+  hwp: '한글(HWP) 문서 변환 중', office: 'Office 문서 변환 중',
 }
 
 /** 진행 문구와 막대 비율 — 그림 읽기는 쪽이 아니라 그림 개수 기준 (모든 쪽을 읽은 뒤 한꺼번에) */
-export function progressView(p: ExtractProgress): { text: string; pct: number | null } {
-  const step = STEP_LABEL[p.step] ?? '처리 중'
+export function progressView(p: ExtractProgress, kind: ExtractKind = 'hwp'): { text: string; pct: number | null } {
+  const step = p.step === 'convert' ? (CONVERT_LABEL[kind] ?? '문서 변환 중') : (STEP_LABEL[p.step] ?? '처리 중')
   if (p.pages <= 0) return { text: `${step}…`, pct: null }
   const unit = p.step === 'figures' ? '그림' : '쪽'
   return { text: `${step}… ${unit} ${p.page}/${p.pages}`, pct: Math.min(100, Math.round(((p.page - 1) / p.pages) * 100)) }
@@ -40,7 +43,7 @@ export function Processing({ stage, uploadPct, extractKind, startedAt, progress,
     const t = setInterval(() => setNow(Date.now()), 1000)   // 1초마다 경과 시간 갱신
     return () => clearInterval(t)
   }, [])
-  const live = progress && stage === 'extracting' ? progressView(progress) : null
+  const live = progress && stage === 'extracting' ? progressView(progress, extractKind) : null
   const label = stage === 'uploading' ? `업로드 중… ${uploadPct}%`
     : stage === 'extracting' ? (live?.text ?? EXTRACT_LABEL[extractKind])
     : summaryMode === 'sections' ? '구간별로 요약 중…' : '요약 중…'
@@ -62,6 +65,9 @@ export function Processing({ stage, uploadPct, extractKind, startedAt, progress,
       )}
       {extractKind === 'hwp' && stage === 'extracting' && (
         <div className="muted small">한글 문서를 PDF 로 바꾼 뒤 글자를 읽습니다. 쪽수가 많으면 시간이 걸립니다.</div>
+      )}
+      {extractKind === 'office' && stage === 'extracting' && (
+        <div className="muted small">Office 문서를 PDF 로 바꾼 뒤 글자를 읽습니다. 표·그림이 많으면 시간이 걸립니다.</div>
       )}
       {stage === 'extracting' && (
         <div className="muted small">그래프·표 그림 속 글자도 함께 읽습니다. 그림이 많은 문서는 몇 분 더 걸릴 수 있습니다.</div>

@@ -22,9 +22,11 @@ from psycopg_pool import PoolTimeout
 
 from . import config, db
 from .errors import AppError, DBError
+from .libre_office_install import ensure as ensure_office
 from .routers import documents, search
 from .services import ai as ai_service
 from .services import hwp as hwp_service
+from .services import office as office_service
 
 log = logging.getLogger("pdfbrief")
 
@@ -72,6 +74,9 @@ def create_app(cfg: dict | None = None, ai: ai_service.AIService | None = None) 
     async def lifespan(app: FastAPI):
         check_tls(cfg)                                 # HTTPS 설정이 잘못됐으면 시작하지 않음 (DB 실패와 같은 방식)
         db.init(config.database_url(cfg))              # PostgreSQL 접속 + 스키마 적용 (실패하면 시작하지 않음)
+        if "PYTEST_CURRENT_TEST" not in os.environ and os.environ.get("PDFBRIEF_SKIP_OFFICE_INSTALL") != "1":
+            ok, detail = ensure_office()               # 없으면 OS 별로 설치 시도, 실패해도 시작은 계속
+            log.info("LibreOffice: %s (%s)", "사용 가능" if ok else "없음", detail)
         app.state.ai = ai or ai_service.create(cfg)
         log.info("started ai_mode=%s db=postgresql", app.state.ai.mode)
         yield
@@ -128,6 +133,7 @@ def create_app(cfg: dict | None = None, ai: ai_service.AIService | None = None) 
             "max_pages": c.get("extract", {}).get("max_pages", 300),
             "image_ocr_default": bool((c.get("extract", {}).get("image_ocr") or {}).get("enabled", True)),
             "hwp": dict(zip(("available", "detail"), hwp_service.available(c))),   # HWP 변환기(rhwp) 준비 여부
+            "office": dict(zip(("available", "detail"), office_service.available(c))),   # Office 변환기(soffice) 준비 여부
             "ai": st,
         }
 
