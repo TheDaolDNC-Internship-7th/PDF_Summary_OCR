@@ -2,7 +2,7 @@
 //                              SCR-05 문서 목록 → 저장된 결과 열기(다시 요약하지 않음)
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ApiError, api, toApiError } from './api/client'
-import type { ClientConfig, DocumentDetail, LlmChoice } from './api/types'
+import type { ClientConfig, DocumentDetail, LlmChoice, SummaryMode } from './api/types'
 import type { ExtractProgress } from './lib/progress'
 import { DocumentList } from './components/DocumentList'
 import { Header, type Tab } from './components/Header'
@@ -42,6 +42,7 @@ export default function App() {
   const [preview, setPreview] = useState({ pages: 1, needsOcr: false })
   const [converted, setConverted] = useState<File | null>(null)   // HWP 를 변환한 PDF (업로드 후 미리보기용)
   const [llm, setLlm] = useState<LlmChoice>('local')
+  const [summaryMode, setSummaryMode] = useState<SummaryMode>('default')       // 요약 방식: 기본 / 구간별
   const [imageOcrChoice, setImageOcr] = useState<boolean | null>(null)     // 사용자가 바꾸기 전엔 서버 기본값
   const [job, setJob] = useState<Job>({ stage: 'idle' })
   const [result, setResult] = useState<DocumentDetail | null>(null)
@@ -109,7 +110,8 @@ export default function App() {
       }
       const id = docId
       setJob({ stage: 'summarizing', docId: id, uploadPct: 100, startedAt })
-      await api.summarize(id, llm, { timeoutMs: (timeoutS * 3 + 60) * 1000 })
+      // 구간별은 구간마다 LLM 을 한 번 더 부르므로 (최대 8구간 + 전체) 제한 시간을 늘린다
+      await api.summarize(id, llm, { mode: summaryMode, timeoutMs: (timeoutS * (summaryMode === 'sections' ? 10 : 3) + 60) * 1000 })
       const detail = await api.detail(id)
       setResult(detail)
       setResultTab('summary')
@@ -179,6 +181,7 @@ export default function App() {
             file={file} fileError={shownFileError} accept={allowed} llm={llm} llmStates={cfg?.ai.llm ?? null}
             busy={busy} canSubmit={canSubmit} submitBlockedReason={blockedReason}
             onFile={chooseFile} onLlm={setLlm} imageOcr={imageOcr} onImageOcr={setImageOcr}
+            summaryMode={summaryMode} onSummaryMode={setSummaryMode}
             // 업로드가 끝난 문서(목록에서 연 요약 전 문서, 요약 실패 후 모델을 바꾼 경우)는 요약(IF-02)만 다시
             onSubmit={() => run(job.docId !== undefined && (job.stage === 'idle' || job.stage === 'error'))}
           />
@@ -198,7 +201,7 @@ export default function App() {
               )}
               {(job.stage === 'uploading' || job.stage === 'extracting' || job.stage === 'summarizing') && (
                 <Processing stage={job.stage} uploadPct={job.uploadPct} extractKind={extractKind} startedAt={job.startedAt}
-                  imageOcr={imageOcr} progress={job.progress} />
+                  imageOcr={imageOcr} progress={job.progress} summaryMode={summaryMode} />
               )}
               {job.stage === 'error' && <ErrorState error={job.error} onRetry={() => run(job.docId !== undefined)} />}
               {job.stage === 'done' && result && (

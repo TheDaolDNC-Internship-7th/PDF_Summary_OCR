@@ -1,5 +1,17 @@
 # DEVLOG.md
 
+## v0.15 (예정) — 2026-12-01 · 요약 방식 선택 (기본 / 구간별)
+- 요청: 문서가 길든 짧든 요약이 하나로만 나옴 → 내용 구간을 나눌 수 있으면 구간별로 요약. 요약 시작 전 옵션으로 선택 (ARCHITECTURE D19)
+- 백엔드
+  - IF-02 요청 `mode: "default" | "sections"` (생략 = default, 기존과 동일). 응답·상세 `summary.mode`, `summary.sections[{title, page_from, page_to, summary, key_points[]}]`
+  - 구간 나누기 `summarize.split_sections` (규칙 기반): `[제목]` 블록 → 없으면 '제N장·Ⅰ.' 번호 제목 → 없으면 쪽 단위. 작은 구간은 합치고 최대 8개, 짧은 문서(3,000자 미만)는 나누지 않음
+  - 구간마다 JSON 요약(구간이 6,000자를 넘으면 조각 메모 후) → 구간 요약을 합쳐 기존 최종 프롬프트로 전체 요약·키워드 (기존 map-reduce 의 조각 메모 자리)
+  - DB `summaries.mode`·`summaries.sections JSONB` (schema.sql ALTER 자동 적용), .txt/.pdf 다운로드에 '구간별 요약'
+  - 설정 `summary.sections.{min_chars: 1500, max_sections: 8, key_points: "2~4"}`. 가짜 AI 도 구간 요약 형식으로 답함
+- 화면: 업로드 카드 '요약 방식 ○기본 ○구간별', 처리 중 '구간별로 요약 중…' + 안내, 요약 결과 '구간별 요약 N개 구간' (제목·쪽 범위·요약·요점, 키워드 굵게).
+  나눌 수 없으면 '전체 요약만 만들었습니다' 안내. 구간별은 제한 시간을 늘림 (ai_timeout × 10)
+- 확인: backend pytest 118 (+구간 나누기 4, API 2), frontend 19 + tsc, 화면 스모크 47/47 (arch_10p 구간별 → 6개 구간). 실제 모델로 구간 품질·시간 확인은 사용자
+
 ## v0.14 (예정) — 2026-12-01 · ojh-sub 통합 (블록·Surya 1회 판독·진행 스트리밍·실문서 벤치) + HTTPS 설정
 - 팀 회의 결정: dev_lsh 를 바탕으로 ojh-sub(오지훈) 기능을 합침. 그림 읽기 = Surya, 3회 읽기는 버리고 1회 (속도), PyMuPDF 구조 분석 유지 (ARCHITECTURE D17)
 - 가져옴 (ojh-sub `dee47b1`)

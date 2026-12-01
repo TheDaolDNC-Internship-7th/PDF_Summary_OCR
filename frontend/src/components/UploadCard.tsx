@@ -1,6 +1,6 @@
 // SCR-01 업로드 카드: 파일 선택(버튼 + 드래그 앤 드롭) · 선택 파일 · LLM 선택 · 요약하기
 import { useRef, useState, type DragEvent } from 'react'
-import type { LlmChoice, ModelState } from '../api/types'
+import type { LlmChoice, ModelState, SummaryMode } from '../api/types'
 import { formatSize } from '../lib/files'
 import { MSG } from '../messages'
 
@@ -17,6 +17,8 @@ interface Props {
   onLlm: (l: LlmChoice) => void
   imageOcr: boolean
   onImageOcr: (v: boolean) => void
+  summaryMode: SummaryMode
+  onSummaryMode: (m: SummaryMode) => void
   onSubmit: () => void
 }
 
@@ -66,6 +68,19 @@ export function UploadCard(p: Props) {
           <label className={openaiOff ? 'off' : ''} title={openaiOff ? `사용 불가: ${openai?.reason ?? '설정 없음'}` : openai?.name}>
             <input type="radio" name="llm" disabled={openaiOff} checked={p.llm === 'openai'} onChange={() => p.onLlm('openai')} />
             ChatGPT
+          </label>
+        </fieldset>
+
+        <fieldset className="llm summary-mode" disabled={p.busy} title={p.busy ? BUSY : undefined} aria-label="요약 방식">
+          <span className="muted">요약 방식</span>
+          <label title="문서 전체를 하나의 요약으로 만듭니다 (기존 방식).">
+            <input type="radio" name="summary-mode" checked={p.summaryMode === 'default'} onChange={() => p.onSummaryMode('default')} />
+            기본
+          </label>
+          <label title={'원문의 제목 구조로 내용 구간을 나눠 구간마다 요약하고, 전체 요약도 함께 만듭니다.\n'
+            + '짧거나 구조가 없는 문서는 전체 요약만 나옵니다. 기본보다 시간이 더 걸립니다.'}>
+            <input type="radio" name="summary-mode" checked={p.summaryMode === 'sections'} onChange={() => p.onSummaryMode('sections')} />
+            구간별
           </label>
         </fieldset>
 

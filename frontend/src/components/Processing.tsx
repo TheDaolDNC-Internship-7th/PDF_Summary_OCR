@@ -1,6 +1,7 @@
 // SCR-02 처리 중(로딩) / 오류: 단계 표시 · 경과 시간 · 오류 안내 · 다시 시도 (FR-09, FR-15)
 import { useEffect, useState } from 'react'
 import type { ApiError } from '../api/client'
+import type { SummaryMode } from '../api/types'
 import type { ExtractProgress } from '../lib/progress'
 
 export type Stage = 'uploading' | 'extracting' | 'summarizing'
@@ -30,8 +31,9 @@ export function progressView(p: ExtractProgress): { text: string; pct: number | 
   return { text: `${step}… ${unit} ${p.page}/${p.pages}`, pct: Math.min(100, Math.round(((p.page - 1) / p.pages) * 100)) }
 }
 
-export function Processing({ stage, uploadPct, extractKind, startedAt, imageOcr = false, progress }: {
+export function Processing({ stage, uploadPct, extractKind, startedAt, imageOcr = false, progress, summaryMode = 'default' }: {
   stage: Stage; uploadPct: number; extractKind: ExtractKind; startedAt: number; imageOcr?: boolean; progress?: ExtractProgress
+  summaryMode?: SummaryMode
 }) {
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
@@ -41,7 +43,7 @@ export function Processing({ stage, uploadPct, extractKind, startedAt, imageOcr 
   const live = progress && stage === 'extracting' ? progressView(progress) : null
   const label = stage === 'uploading' ? `업로드 중… ${uploadPct}%`
     : stage === 'extracting' ? (live?.text ?? EXTRACT_LABEL[extractKind])
-    : '요약 중…'
+    : summaryMode === 'sections' ? '구간별로 요약 중…' : '요약 중…'
   const idx = STEPS.findIndex((s) => s.key === stage)
   const trail = STEPS.map((s, i) => (i < idx ? s.done : i === idx ? `${s.done.replace(' 완료', '')} 진행` : null))
     .filter(Boolean).join(' · ')
@@ -63,6 +65,9 @@ export function Processing({ stage, uploadPct, extractKind, startedAt, imageOcr 
       )}
       {imageOcr && stage === 'extracting' && (
         <div className="muted small">그림 속 글자도 읽는 중입니다. 그래프가 많은 문서는 몇 분 더 걸릴 수 있습니다.</div>
+      )}
+      {summaryMode === 'sections' && stage === 'summarizing' && (
+        <div className="muted small">내용 구간마다 요약한 뒤 전체 요약을 만듭니다. 기본 방식보다 시간이 더 걸립니다.</div>
       )}
       <div className="muted small">처리 중에는 파일·모델 선택과 요약하기를 쓸 수 없습니다.</div>
     </div>

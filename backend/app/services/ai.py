@@ -204,6 +204,10 @@ class FakeAI(AIService):
         common = [w for w, _ in Counter(w for w in words if len(w) >= 2 and w not in _STOP).most_common(12)]
         if not schema:
             return "\n".join(f"- {s}" for s in sents[:5]) or "- (내용 없음)", "fake-llm"
+        if "summary" in schema.get("properties", {}):             # 구간 요약 (summarize.SECTION_SCHEMA)
+            return json.dumps({"title": common[0] if common else "구간",
+                               "summary": " ".join(sents[:2]) or "구간 내용이 짧습니다.",
+                               "key_points": sents[2:4] or ["추가 설명 없음"]}, ensure_ascii=False), "fake-llm"
         cats = ["주제", "대상", "방법"]
         result = {
             "overview": " ".join(sents[:2]) or "문서 내용이 짧습니다.",

@@ -128,13 +128,13 @@ def save_summary(doc_id: int, summary: dict, keywords: list[dict], llm: str, llm
     """요약 + 키워드를 한 트랜잭션으로 교체 (다시 요약하면 덮어씀)."""
     with _conn() as c:
         c.execute(
-            "INSERT INTO summaries (document_id, overview, key_points, conclusion, llm, llm_model, elapsed_s)"
-            " VALUES (%s,%s,%s,%s,%s,%s,%s)"
+            "INSERT INTO summaries (document_id, overview, key_points, conclusion, mode, sections, llm, llm_model, elapsed_s)"
+            " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)"
             " ON CONFLICT (document_id) DO UPDATE SET overview = EXCLUDED.overview, key_points = EXCLUDED.key_points,"
-            " conclusion = EXCLUDED.conclusion, llm = EXCLUDED.llm, llm_model = EXCLUDED.llm_model,"
-            " elapsed_s = EXCLUDED.elapsed_s, created_at = now()",
-            (doc_id, summary["overview"], Jsonb(summary["key_points"]), summary["conclusion"], llm,
-             _cut(llm_model, 100), elapsed_s))
+            " conclusion = EXCLUDED.conclusion, mode = EXCLUDED.mode, sections = EXCLUDED.sections,"
+            " llm = EXCLUDED.llm, llm_model = EXCLUDED.llm_model, elapsed_s = EXCLUDED.elapsed_s, created_at = now()",
+            (doc_id, summary["overview"], Jsonb(summary["key_points"]), summary["conclusion"],
+             summary.get("mode", "default"), Jsonb(summary.get("sections") or []), llm, _cut(llm_model, 100), elapsed_s))
         c.execute("DELETE FROM keywords WHERE document_id = %s", (doc_id,))
         with c.cursor() as cur:
             cur.executemany("INSERT INTO keywords (document_id, idx, word, category, pages) VALUES (%s,%s,%s,%s,%s)",

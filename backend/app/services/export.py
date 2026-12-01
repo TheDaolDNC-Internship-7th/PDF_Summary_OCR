@@ -27,6 +27,12 @@ def summary_lines(doc: dict, summary: dict, keywords: list[dict], llm_model: str
            ("meta", f"{doc['page_count']}쪽 · {ocr} · 요약 모델: {llm_model or '-'} · {doc['created_at'][:10]}"),
            ("h", "개요"), ("p", summary["overview"]), ("h", "핵심 내용")]
     out += [("li", f"{i}. {p['title']} — {p['description']}") for i, p in enumerate(summary["key_points"], 1)]
+    for sec in summary.get("sections") or []:                  # 구간별 요약 (mode=sections)
+        if sec is summary["sections"][0]:
+            out.append(("h", "구간별 요약"))
+        pages = f"p.{sec['page_from']}" + (f"~{sec['page_to']}" if sec["page_to"] != sec["page_from"] else "")
+        out += [("p", f"[{pages}] {sec['title']}"), ("p", sec["summary"])]
+        out += [("li", f"- {x}") for x in sec["key_points"]]
     out += [("h", "결론"), ("p", summary["conclusion"] or "-"), ("h", "핵심 키워드")]
     by_cat: dict[str, list[str]] = {}
     for k in keywords:

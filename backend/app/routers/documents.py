@@ -97,13 +97,15 @@ def upload(request: Request, file: UploadFile = File(...),
 def summarize_document(doc_id: int, request: Request, background: BackgroundTasks, body: SummaryRequest | None = None):
     cfg = config.get()
     _doc_or_404(doc_id)
-    llm = normalize_llm((body or SummaryRequest()).llm)
+    body = body or SummaryRequest()
+    llm = normalize_llm(body.llm)
     pages = db.get_pages(doc_id)
     ai = _ai(request)
-    summary, keywords, model, took = summarize.summarize(pages, llm, ai, cfg)
+    summary, keywords, model, took = summarize.summarize(pages, llm, ai, cfg, mode=body.mode)
     db.save_summary(doc_id, summary, keywords, llm, model, round(took, 2))
     background.add_task(search.index_safely, doc_id, ai, cfg)          # 유사 문서 검색용 색인 (응답 후)
-    log.info("summary document=%s llm=%s model=%s keywords=%d elapsed=%.2fs", doc_id, llm, model, len(keywords), took)
+    log.info("summary document=%s llm=%s mode=%s sections=%d model=%s keywords=%d elapsed=%.2fs",
+             doc_id, llm, body.mode, len(summary["sections"]), model, len(keywords), took)
     return SummaryResponse(document_id=doc_id, summary=summary, keywords=keywords, llm=llm, llm_model=model,
                            elapsed_s=round(took, 2))
 
@@ -131,7 +133,7 @@ def detail(doc_id: int):
         document_id=d["id"], file_name=d["file_name"], file_size=d["file_size"], file_type=d["file_type"],
         page_count=d["page_count"], ocr_used=bool(d["ocr_used"]), ocr_model=d["ocr_model"], created_at=d["created_at"],
         text="\n\n".join(p["text"] for p in pages), pages=pages,
-        summary={k: s[k] for k in ("overview", "key_points", "conclusion")} if s else None,
+        summary={k: s[k] for k in ("overview", "key_points", "conclusion", "mode", "sections")} if s else None,
         keywords=db.get_keywords(doc_id), llm=s["llm"] if s else None, llm_model=s["llm_model"] if s else None)
 
 

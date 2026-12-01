@@ -1,9 +1,11 @@
-// SCR-03 요약 결과: 문서 정보 · 개요 · 핵심 내용(키워드 굵게) · 결론 · 다운로드 · 새 문서 요약
+// SCR-03 요약 결과: 문서 정보 · 개요 · 핵심 내용(키워드 굵게) · 구간별 요약(요약 방식 '구간별') · 결론 · 다운로드 · 새 문서 요약
 import { useState } from 'react'
 import { api, toApiError } from '../api/client'
 import type { DocumentDetail } from '../api/types'
 import { docInfoLine } from '../lib/format'
 import { Highlighted } from './Highlighted'
+
+const pageRange = (a: number, b: number) => (a === b ? `p.${a}` : `p.${a}~${b}`)
 
 export function SummaryView({ doc, onNew }: { doc: DocumentDetail; onNew: () => void }) {
   const [busy, setBusy] = useState<'txt' | 'pdf' | null>(null)
@@ -33,6 +35,29 @@ export function SummaryView({ doc, onNew }: { doc: DocumentDetail; onNew: () => 
           </li>
         ))}
       </ol>
+      {s.mode === 'sections' && (
+        <>
+          <h3>구간별 요약 <span className="muted small">{s.sections?.length ? `${s.sections.length}개 구간` : ''}</span></h3>
+          {s.sections?.length ? (
+            <ol className="sections">
+              {s.sections.map((sec, i) => (
+                <li key={i} className="section-item">
+                  <div className="section-head">
+                    <strong className="point-title">{sec.title}</strong>
+                    <span className="section-pages">{pageRange(sec.page_from, sec.page_to)}</span>
+                  </div>
+                  <p><Highlighted text={sec.summary} keywords={doc.keywords} mode="bold" /></p>
+                  {sec.key_points.length > 0 && (
+                    <ul>{sec.key_points.map((x, k) => <li key={k}><Highlighted text={x} keywords={doc.keywords} mode="bold" /></li>)}</ul>
+                  )}
+                </li>
+              ))}
+            </ol>
+          ) : (
+            <p className="muted">문서가 짧거나 나눌 만한 내용 구간을 찾지 못해 전체 요약만 만들었습니다.</p>
+          )}
+        </>
+      )}
       <h3>결론</h3>
       <p>{s.conclusion || '-'}</p>
       <div className="actions">

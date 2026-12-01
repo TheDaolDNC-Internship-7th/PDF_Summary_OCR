@@ -3,7 +3,7 @@ import axios, { AxiosError } from 'axios'
 import { newStreamState, pushText, type ExtractProgress } from '../lib/progress'
 import { MSG, type MsgId } from '../messages'
 import type {
-  ClientConfig, DocumentDetail, ListResponse, LlmChoice, SimilarResponse, SummaryResponse, UploadResponse,
+  ClientConfig, DocumentDetail, ListResponse, LlmChoice, SimilarResponse, SummaryMode, SummaryResponse, UploadResponse,
 } from './types'
 
 export const http = axios.create({ baseURL: '/api' })
@@ -98,9 +98,10 @@ export const api = {
     })()
   },
 
-  /** IF-02 키워드 분류 및 요약 */
-  summarize: (id: number, llm: LlmChoice, opts: { timeoutMs?: number; signal?: AbortSignal } = {}) =>
-    call<SummaryResponse>(http.post(`/documents/${id}/summary`, { llm }, { timeout: opts.timeoutMs, signal: opts.signal })),
+  /** IF-02 키워드 분류 및 요약. mode: 'sections' 이면 내용 구간별 요약도 만든다 */
+  summarize: (id: number, llm: LlmChoice, opts: { timeoutMs?: number; signal?: AbortSignal; mode?: SummaryMode } = {}) =>
+    call<SummaryResponse>(http.post(`/documents/${id}/summary`, { llm, mode: opts.mode ?? 'default' },
+      { timeout: opts.timeoutMs, signal: opts.signal })),
 
   /** IF-03 문서 목록·검색 */
   list: (q: string, page: number) => call<ListResponse>(http.get('/documents', { params: { q: q || undefined, page } })),

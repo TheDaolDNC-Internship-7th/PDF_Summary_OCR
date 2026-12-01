@@ -250,6 +250,24 @@ try {
   await page.getByText('개요', { exact: true }).waitFor()
   await page.getByRole('button', { name: '새 문서 요약' }).click()
   check('새 문서 요약 → 초기 상태', await page.getByText('선택된 파일 없음').isVisible())
+
+  // 요약 방식 '구간별' (10쪽 문서): 요청에 mode 가 실리고, 구간별 요약이 쪽 범위와 함께 나온다
+  let modeSent = null
+  await page.route('**/api/documents/*/summary', (route) => {
+    modeSent = route.request().postDataJSON()?.mode ?? null
+    return route.continue()
+  })
+  await page.locator('input[type=file]').setInputFiles(path.resolve(SAMPLES, '../samples_real/arch_10p.pdf'))
+  await page.getByLabel('구간별', { exact: true }).check()
+  await page.getByRole('button', { name: '요약하기' }).last().click()
+  await page.getByText('개요', { exact: true }).waitFor({ timeout: 60000 })
+  check('구간별: 요청에 mode=sections', modeSent === 'sections', String(modeSent))
+  const nSections = await page.locator('.section-item').count()
+  check('구간별: 구간 요약 2개 이상 + 쪽 범위', nSections >= 2 && /^p\.\d+/.test(await page.locator('.section-pages').first().innerText()),
+    `${nSections}개`)
+  await shot(page, '12-sections')
+  await page.getByLabel('기본', { exact: true }).check()
+  await page.getByRole('button', { name: '새 문서 요약' }).click()
   // 긴 문서 (LONG_PDF 가 있을 때만): 썸네일 전 쪽, 원문 마지막 쪽까지 (DF-02)
   if (process.env.LONG_PDF) {
     await page.getByRole('button', { name: 'PDF 요약 도구' }).click()

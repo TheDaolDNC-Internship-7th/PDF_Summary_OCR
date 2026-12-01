@@ -92,6 +92,33 @@ def test_long_document_is_summarized_in_chunks(make_client, digital_pdf):       
     assert ai.calls.count(False) >= 2 and ai.calls[-1] is True, ai.calls      # 조각 메모 여러 번 → 마지막 JSON
 
 
+def test_section_summary_mode(make_client, digital_pdf):
+    """요약 방식 '구간별': 구간마다 요약 + 전체 요약. 상세·다운로드에도 남는다."""
+    ai = CountingAI()
+    with make_client(ai=ai, patch={"summary": {"sections": {"min_chars": 100}}}) as c:
+        doc = upload(c, digital_pdf, "r.pdf").json()["document_id"]
+        r = c.post(f"/api/documents/{doc}/summary", json={"mode": "sections"})
+        assert r.status_code == 200, r.text
+        s = r.json()["summary"]
+        assert s["mode"] == "sections" and len(s["sections"]) >= 2, s
+        assert all(x["title"] and x["summary"] and x["page_from"] <= x["page_to"] for x in s["sections"])
+        assert ai.calls.count(True) == len(s["sections"]) + 1         # 구간마다 1번 + 전체 1번
+        assert c.get(f"/api/documents/{doc}").json()["summary"] == s
+        txt = c.get(f"/api/documents/{doc}/download?format=txt").content.decode("utf-8-sig")
+        assert "■ 구간별 요약" in txt and s["sections"][0]["title"] in txt
+        assert c.get(f"/api/documents/{doc}/download?format=pdf").status_code == 200
+        # 다시 기본 방식으로 요약하면 구간 요약은 지워진다
+        d = c.post(f"/api/documents/{doc}/summary", json={}).json()["summary"]
+        assert d["mode"] == "default" and d["sections"] == []
+
+
+def test_section_mode_on_short_document_gives_overall_only(client, digital_pdf):
+    doc = upload(client, digital_pdf, "r.pdf").json()["document_id"]          # 기본 min_chars 1500 → 나누지 않음
+    s = client.post(f"/api/documents/{doc}/summary", json={"mode": "sections"}).json()["summary"]
+    assert s["mode"] == "sections" and s["sections"] == [] and s["overview"]
+    assert client.post(f"/api/documents/{doc}/summary", json={"mode": "chapter"}).status_code == 422
+
+
 class BrokenOnceAI(FakeAI):
     def __init__(self):
         self.n = 0

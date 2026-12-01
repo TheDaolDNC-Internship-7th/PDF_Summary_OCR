@@ -46,7 +46,8 @@ bench/       모델 선정용 단위 테스트·벤치마크 (backend 가 model_
 ### 처리 흐름 (화면 정의서 2장)
 1. 화면이 파일을 고르면 즉시 형식·크기 검사, pdf.js 로 미리보기 + 스캔 페이지 여부 판별(처리 단계 문구용)
 2. IF-01: 확장자 + 파일 서명 검증 → 페이지별 텍스트 레이어 추출, 글자 < 20자 페이지만 OCR → DB 저장
-3. IF-02: 원문 ≤ 6,000자면 한 번에, 넘으면 조각별 메모(map) → 메모 합쳐 최종 JSON(reduce). 키워드 페이지는 백엔드가 원문에서 직접 찾음
+3. IF-02: 원문 ≤ 6,000자면 한 번에, 넘으면 조각별 메모(map) → 메모 합쳐 최종 JSON(reduce). 키워드 페이지는 백엔드가 원문에서 직접 찾음.
+   요약 방식 '구간별'(`mode=sections`)이면 조각 메모 대신 내용 구간마다 요약(JSON) → 구간 요약을 합쳐 최종 JSON (D19)
 4. IF-02 응답 후 백그라운드에서 청크 임베딩 저장 (유사 문서 검색용, 실패해도 요약에 영향 없음). 유사도 계산은 pgvector(`<=>`, HNSW)
 5. 화면은 IF-04 로 원문·요약·키워드를 받아 SCR-03/04 표시
 
@@ -57,7 +58,7 @@ bench/       모델 선정용 단위 테스트·벤치마크 (backend 가 model_
 |---|---|---|---|
 | documents | id BIGINT IDENTITY | file_name VARCHAR(255), stored_path TEXT UNIQUE, file_size INT >0, file_type ∈ {pdf,image}, page_count INT >0, ocr_used BOOL, ocr_model VARCHAR(100)?, extract_s NUMERIC(8,2)?, created_at TIMESTAMPTZ | created_at DESC, file_name trgm GIN |
 | pages | (document_id, page_no ≥1) | text TEXT ('[종류] 내용' 형식), source ∈ {text_layer, ocr}, blocks JSONB? ([{type, text, bbox 0~1000, rescued}], v0.14) | — |
-| summaries | document_id | overview TEXT, key_points JSONB(array), conclusion TEXT, llm ∈ {local, openai}, llm_model VARCHAR(100), elapsed_s NUMERIC(8,2)?, created_at | — |
+| summaries | document_id | overview TEXT, key_points JSONB(array), conclusion TEXT, mode ∈ {default, sections} (v0.15), sections JSONB(array, 기본 `[]`, v0.15), llm ∈ {local, openai}, llm_model VARCHAR(100), elapsed_s NUMERIC(8,2)?, created_at | — |
 | keywords | (document_id, idx SMALLINT ≥0) | word VARCHAR(100), category VARCHAR(50), pages INTEGER[] | word·category trgm GIN, pages GIN |
 | chunks | (document_id, idx ≥0) | page_no INT, text TEXT, model VARCHAR(100), embedding VECTOR(1024) | model, embedding HNSW(cosine) |
 
@@ -199,6 +200,21 @@ documents 1─1..N pages · 1─0..1 summaries(다시 요약하면 덮어씀) ·
 - 프론트: 코드 수정 없이 설정으로 — `API_URL=https://…` 이면 vite 프록시가 HTTPS 로 전달. Node 는 OS 인증서 목록을 쓰지 않으므로
   mkcert 인증서는 `NODE_EXTRA_CA_CERTS=$(mkcert -CAROOT)/rootCA.pem` (검증 유지, 권장) 또는 `API_INSECURE=1` (검증 생략, 로컬 전용).
 - 비밀 관리: `*.pem`·`*.key`·`*.crt`·`certs/` 는 .gitignore, 새 변수는 `backend/.env.example` 에 주석으로.
+
+### D19. 요약 방식 선택: 기본 / 구간별 (2026-12-01 사용자 요청)
+- 배경: 문서 길이·구성과 관계없이 요약이 항상 하나로 나옴. 내용 구간이 있는 문서는 구간마다 요약을 보고 싶다는 요구.
+- 선택: 요약 시작 전 화면에서 '요약 방식' 을 고른다 — **기본**(기존과 똑같음) / **구간별**. IF-02 요청에 `mode: "default" | "sections"` (생략하면 default).
+- 구간 나누기 (`summarize.split_sections`, 규칙 기반 — LLM 을 부르지 않음):
+  1. 경계 후보 = 추출 텍스트의 `[제목]` 블록 (D17 의 블록 구조). 표시가 없는 문서(v0.13 이전 저장분 등)는 '제1장·Ⅰ.·II.' 같은 번호 큰 제목(40자 이하 줄).
+  2. 제목 앞의 글은 앞 구간에 이어 붙여, 구간이 쪽 중간에서 바뀌어도 내용이 섞이지 않게 함.
+  3. 작은 단위를 앞에서부터 모아 목표 크기(전체 ÷ `max_sections`, 최소 `min_chars`)를 넘으면 다음 제목에서 끊는다. 너무 작은 꼬리는 앞 구간에 붙임.
+  4. 제목이 없거나 한 덩어리로만 묶이면 쪽 단위로 다시 나눔. 전체가 `min_chars` 의 2배 미만이면 나누지 않음(전체 요약만, 화면에 안내).
+  - 왜 규칙 기반인가: 로컬 LLM(Gemma 4 E2B)에 목차 분석을 맡기면 결과가 흔들리고 호출이 하나 더 늘어남. 제목 블록은 이미 추출 단계에서 얻음.
+- 요약: 구간마다 `{title, summary, key_points[]}` JSON (구간이 `chunk_chars` 보다 길면 조각 메모 후 구간 요약) → 구간 요약을 합쳐 기존 최종 프롬프트로
+  개요·핵심 내용·키워드. 즉 기존 6,000자 map-reduce 의 '조각 메모' 자리를 '구간 요약' 이 대신한다. 키워드 쪽 위치 계산은 그대로.
+- 비용: LLM 호출 = 구간 수 + 1 (최대 8 + 1). 화면 제한 시간도 구간별이면 늘림. 설정 `summary.sections.{min_chars, max_sections, key_points}`.
+- 저장: `summaries.mode`, `summaries.sections JSONB` (schema.sql ALTER 자동 적용, 기존 행은 default·`[]`). 다시 요약하면 방식째 덮어씀.
+- 표시: 요약 화면에 '구간별 요약' (제목 · 쪽 범위 · 2~3문장 · 요점), .txt/.pdf 다운로드에도 포함.
 
 ## 측정 결과 — llama.cpp (M1 Pro 16GB, llama.cpp build 12774, 합성 샘플)
 

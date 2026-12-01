@@ -3,6 +3,8 @@
 - 출력: 개요(2~3문장) · 주요 내용(제목+1~2문장 설명) · 키워드[{word, category}]
 - conclusion 필드는 기존 JSON 형식과 호환되도록 빈 문자열을 요청
 - 긴 문서(> summary.chunk_chars)는 조각마다 메모를 만든 뒤(map), 메모를 합쳐 최종 요약(reduce)
+- 구간별 요약(mode="sections"): 원문의 제목 구조로 내용 구간을 나눠 구간마다 요약한 뒤,
+  구간 요약을 합쳐 전체 요약을 만든다 (조각 메모 대신 구간 요약을 쓰는 map-reduce). 나눌 수 없으면 전체 요약만
 - 키워드의 원문 위치(페이지)는 LLM 이 아니라 백엔드가 원문에서 직접 찾는다 (정확성)
 - LLM 응답은 JSON 스키마로 강제하고, 그래도 깨지면 한 번 더 요청한다
 """
@@ -83,6 +85,30 @@ CHUNK_PROMPT = """다음 문서 일부에서 중요한 사실을 최대 5개 추
 """
 
 
+SECTION_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "title": {"type": "string"},
+        "summary": {"type": "string"},
+        "key_points": {"type": "array", "items": {"type": "string"}},
+    },
+    "required": ["title", "summary", "key_points"],
+    "additionalProperties": False,
+}
+
+SECTION_PROMPT = """다음은 문서의 한 구간({where})이다. 이 구간만 JSON 객체 하나로 요약하라.
+
+- title: 이 구간의 내용을 나타내는 짧은 제목 (20자 안팎). 원문 제목이 있으면 그대로 쓴다.
+- summary: 이 구간의 핵심을 2~3문장으로 정리한다.
+- key_points: 이 구간의 중요한 사실 {n_points}개. 항목당 짧은 1문장.
+  금액·수치(단위 포함)·일정·조건·예외·위험과 제안·예정·확정·완료 여부를 관련 사실과 함께 남긴다.
+- 다른 구간의 내용이나 원문에 없는 내용은 추측하지 않는다.
+{hint}
+[문서]
+{text}
+"""
+
+
 def _parse(raw: str) -> dict:
     raw = re.sub(r"<think>.*?</think>", "", raw or "", flags=re.S).strip()
     raw = re.sub(r"^```(?:json)?|```$", "", raw, flags=re.M).strip()
@@ -150,15 +176,166 @@ def split_chunks(pages: list[dict], size: int) -> list[tuple[str, str]]:
     return out
 
 
-def summarize(pages: list[dict], llm: str, ai: AIService, cfg: dict) -> tuple[dict, list[dict], str, float]:
-    """(summary{overview,key_points,conclusion}, keywords[{word,category,pages}], 모델명, 소요 초)."""
+# ------------------------------------------------------------------ 구간 나누기 (mode="sections")
+# 제목 줄: 추출 텍스트의 '[제목] …' 블록. 표시가 없는 문서(v0.13 이전 저장분, 레이아웃 없는 OCR)는 번호 붙은 큰 제목만.
+_TITLE_LINE = re.compile(r"^\[제목\](?: (.+))?$")
+_NUMBERED_HEADING = re.compile(r"^(제\s*\d+\s*[장절편부]|[IVX]{1,4}\.|[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]{1,3}\.?)\s*\S")
+_MARKER_ANY = re.compile(r"^\[(제목|본문|표|그림|차트|수식|목록|그림 설명|머리글|바닥글)\]")
+
+
+def _page_units(page: dict, marked: bool) -> list[tuple[str | None, str]]:
+    """쪽 텍스트를 제목 줄에서 끊는다 → [(제목 | None, 텍스트)]. 첫 조각의 제목이 None 이면 앞 구간에 이어지는 글."""
+    lines = page["text"].splitlines()
+    out: list[tuple[str | None, list[str]]] = [(None, [])]
+    i = 0
+    while i < len(lines):
+        line = lines[i].strip()
+        heading = None
+        m = _TITLE_LINE.match(line) if marked else None
+        if m:
+            heading = (m.group(1) or (lines[i + 1].strip() if i + 1 < len(lines) else "")).strip()
+        elif not marked and len(line) <= 40 and _NUMBERED_HEADING.match(line):
+            heading = line
+        if heading:
+            out.append((heading, []))
+        out[-1][1].append(lines[i])
+        i += 1
+    return [(h, "\n".join(ls).strip()) for h, ls in out if h or "\n".join(ls).strip()]
+
+
+def split_sections(pages: list[dict], min_chars: int, max_sections: int) -> list[dict]:
+    """원문을 내용 구간으로 나눈다 → [{heading, page_from, page_to, text}]. 나눌 수 없으면 [] (전체 요약만).
+
+    1) 제목 줄마다 작은 단위로 끊는다 (제목 표시가 하나도 없으면 번호 제목, 그것도 없으면 쪽 단위).
+    2) 단위를 앞에서부터 모아 목표 크기(전체/최대 구간 수, 최소 min_chars)를 넘으면 다음 제목에서 구간을 닫는다.
+    3) 마지막 구간이 너무 작으면 앞 구간에 붙인다. 구간이 1개뿐이면 나눌 수 없음.
+    """
+    pages = [p for p in pages if p["text"].strip()]
+    marked = any(_MARKER_ANY.match(ln) for p in pages for ln in p["text"].splitlines())
+    units: list[dict] = []                     # {heading, page_from, page_to, parts:[(page_no, text)]}
+    for p in pages:
+        for h, text in _page_units(p, marked):  # 제목 앞 글은 앞 단위에 이어 붙임 (문서 첫 글이면 새 단위)
+            if h is None and units:
+                u = units[-1]
+                u["parts"].append((p["page_no"], text))
+                u["page_to"] = p["page_no"]
+            else:
+                units.append({"heading": h, "page_from": p["page_no"], "page_to": p["page_no"],
+                              "parts": [(p["page_no"], text)]})
+    page_units = [{"heading": None, "page_from": p["page_no"], "page_to": p["page_no"],
+                   "parts": [(p["page_no"], p["text"].strip())]} for p in pages]
+    # 제목으로 나눠 보고, 제목이 없거나 한 덩어리로만 묶이면(예: 첫 쪽에만 제목) 쪽 단위로 다시
+    groups = _group(units, min_chars, max_sections) if any(u["heading"] for u in units) else []
+    groups = groups or _group(page_units, min_chars, max_sections)
+    if not groups:
+        return []
+
+    out = []
+    for g in groups:
+        text, last = [], None
+        for u in g:
+            for page_no, t in u["parts"]:
+                text.append(t if page_no == last else f"[p.{page_no}]\n{t}")
+                last = page_no
+        out.append({"heading": next((u["heading"] for u in g if u["heading"]), None),
+                    "page_from": g[0]["page_from"], "page_to": g[-1]["page_to"], "text": "\n".join(text)})
+    return out
+
+
+def _group(units: list[dict], min_chars: int, max_sections: int) -> list[list[dict]]:
+    """단위를 앞에서부터 모아 구간으로 (목표 크기 = 전체/최대 구간 수, 최소 min_chars). 2개 미만이면 []."""
+    size = lambda u: sum(len(t) for _, t in u["parts"])    # noqa: E731
+    total = sum(size(u) for u in units)
+    if total < 2 * min_chars or len(units) < 2:
+        return []
+    target = max(min_chars, total / max(1, max_sections))
+    groups: list[list[dict]] = [[]]
+    for u in units:
+        if groups[-1] and sum(size(x) for x in groups[-1]) >= target and len(groups) < max_sections:
+            groups.append([])
+        groups[-1].append(u)
+    if len(groups) > 1 and sum(size(x) for x in groups[-1]) < min_chars / 2:   # 꼬리가 너무 작으면 앞에 붙임
+        groups[-2] += groups.pop()
+    return groups if len(groups) >= 2 else []
+
+
+def _where(a: int, b: int) -> str:
+    return f"p.{a}" if a == b else f"p.{a}~{b}"
+
+
+def _json_chat(ai: AIService, llm: str, prompt: str, schema: dict, clean) -> tuple[dict, str]:
+    """JSON 스키마로 요청하고, 깨지면 한 번 더 요청한다."""
+    last_err, model = None, ""
+    for attempt in range(2):
+        raw, model = ai.chat(llm, SYSTEM, prompt if attempt == 0 else prompt + "\n\n반드시 JSON 객체 하나만 출력하라.",
+                             schema=schema)
+        try:
+            return clean(_parse(raw)), model
+        except (ValueError, json.JSONDecodeError, AttributeError) as e:
+            last_err = e
+            log.warning("요약 JSON 파싱 실패(%d회): %s / 응답 앞부분: %r", attempt + 1, e, raw[:200])
+    raise AIFailed(f"LLM 응답을 해석하지 못함: {last_err}")
+
+
+def _clean_section(d: dict) -> dict:
+    s = lambda x: re.sub(r"\s+", " ", _INLINE_MARKER.sub("", str(x or ""))).strip()   # noqa: E731
+    points = [s(x.get("description") or x.get("title") if isinstance(x, dict) else x) for x in d.get("key_points") or []]
+    out = {"title": s(d.get("title")), "summary": s(d.get("summary")), "key_points": [x for x in points if x]}
+    if not out["summary"] and not out["key_points"]:
+        raise ValueError("구간 요약이 비어 있음")
+    return out
+
+
+def summarize_sections(sections: list[dict], llm: str, ai: AIService, cfg: dict) -> list[dict]:
+    """구간마다 요약 → [{title, page_from, page_to, summary, key_points[str]}].
+    한 구간이 chunk_chars 보다 길면 먼저 조각 메모를 만든 뒤 그 메모로 구간 요약."""
+    sc = cfg.get("summary", {})
+    chunk_chars = int(sc.get("chunk_chars", 6000))
+    n_points = (sc.get("sections") or {}).get("key_points", "2~4")
+    out = []
+    for i, sec in enumerate(sections, 1):
+        where = _where(sec["page_from"], sec["page_to"])
+        text = sec["text"]
+        if len(text) > chunk_chars:
+            notes = []
+            for k in range(0, len(text), chunk_chars):
+                part, _ = ai.chat(llm, SYSTEM, CHUNK_PROMPT.format(where=where, text=text[k:k + chunk_chars]))
+                notes.append(part.strip())
+            text = "다음은 이 구간을 부분별로 정리한 메모이다.\n\n" + "\n\n".join(notes)
+        hint = f"- 이 구간의 첫 제목: {sec['heading']}\n" if sec["heading"] else ""
+        data, _ = _json_chat(ai, llm, SECTION_PROMPT.format(where=f"{i}/{len(sections)}, {where}", n_points=n_points,
+                                                             hint=hint, text=text), SECTION_SCHEMA, _clean_section)
+        out.append({"title": data["title"] or sec["heading"] or where, "page_from": sec["page_from"],
+                    "page_to": sec["page_to"], "summary": data["summary"], "key_points": data["key_points"]})
+    return out
+
+
+MODES = ("default", "sections")
+
+
+def summarize(pages: list[dict], llm: str, ai: AIService, cfg: dict,
+              mode: str = "default") -> tuple[dict, list[dict], str, float]:
+    """(summary{overview,key_points,conclusion,mode,sections}, keywords[{word,category,pages}], 모델명, 소요 초).
+    mode="sections" 이면 구간별 요약도 만든다 (나눌 수 없으면 sections=[])."""
     sc = cfg.get("summary", {})
     t0 = time.perf_counter()
+    max_chars = int(sc.get("max_chars", 60000))
     full = "\n\n".join(f"[p.{p['page_no']}]\n{p['text']}" for p in pages if p["text"].strip())
-    full = full[: int(sc.get("max_chars", 60000))]
+    full = full[:max_chars]
     chunk_chars = int(sc.get("chunk_chars", 6000))
 
-    if len(full) > chunk_chars:                                   # map → reduce (FR-06)
+    sections: list[dict] = []
+    if mode == "sections":
+        ss = sc.get("sections") or {}
+        parts = split_sections(_limit_pages(pages, max_chars), int(ss.get("min_chars", 1500)), int(ss.get("max_sections", 8)))
+        sections = summarize_sections(parts, llm, ai, cfg) if parts else []
+        log.info("구간 요약: %d개 %s", len(sections), [_where(s["page_from"], s["page_to"]) for s in sections])
+
+    if sections:                                                  # 구간 요약을 합쳐 전체 요약
+        source = "다음은 문서를 내용 구간별로 요약한 것이다.\n\n" + "\n\n".join(
+            f"({_where(s['page_from'], s['page_to'])}) {s['title']}\n{s['summary']}\n" + "\n".join(f"- {x}" for x in s["key_points"])
+            for s in sections)
+    elif len(full) > chunk_chars:                                 # map → reduce (FR-06)
         notes = []
         for where, text in split_chunks(pages, chunk_chars):
             out, _ = ai.chat(llm, SYSTEM, CHUNK_PROMPT.format(where=where, text=text))
@@ -168,18 +345,19 @@ def summarize(pages: list[dict], llm: str, ai: AIService, cfg: dict) -> tuple[di
         source = full
 
     prompt = FINAL_PROMPT.format(n_points=sc.get("key_points", "3~7"), n_kw=sc.get("keywords", "5~10"), text=source)
-    last_err, model = None, ""
-    for attempt in range(2):
-        raw, model = ai.chat(llm, SYSTEM, prompt if attempt == 0 else prompt + "\n\n반드시 JSON 객체 하나만 출력하라.",
-                             schema=SCHEMA)
-        try:
-            data = _clean(_parse(raw))
-            break
-        except (ValueError, json.JSONDecodeError) as e:
-            last_err = e
-            log.warning("요약 JSON 파싱 실패(%d회): %s / 응답 앞부분: %r", attempt + 1, e, raw[:200])
-    else:
-        raise AIFailed(f"LLM 응답을 해석하지 못함: {last_err}")
-
+    data, model = _json_chat(ai, llm, prompt, SCHEMA, _clean)
+    data.update(mode=mode, sections=sections)
     keywords = [{**k, "pages": find_pages(k["word"], pages)} for k in data.pop("keywords")]
     return data, keywords, model, time.perf_counter() - t0
+
+
+def _limit_pages(pages: list[dict], max_chars: int) -> list[dict]:
+    """요약에 쓰는 최대 글자 수(max_chars)까지의 쪽만 (넘치는 쪽은 잘라 넣음)."""
+    out, used = [], 0
+    for p in pages:
+        if used >= max_chars:
+            break
+        t = p["text"][: max_chars - used]
+        used += len(t)
+        out.append({**p, "text": t})
+    return out

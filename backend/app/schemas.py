@@ -15,8 +15,12 @@ class UploadResponse(BaseModel):                 # IF-01
     extract_s: float
 
 
+SummaryMode = Literal["default", "sections"]
+
+
 class SummaryRequest(BaseModel):                 # IF-02
     llm: Literal["local", "ollama", "openai"] = "local"   # ollama 는 local 의 별칭(요구사항 정의서 표기 호환)
+    mode: SummaryMode = Field("default", description="default: 전체 요약 1개 (기존) · sections: 내용 구간별 요약 + 전체 요약")
 
 
 class KeyPoint(BaseModel):
@@ -24,10 +28,21 @@ class KeyPoint(BaseModel):
     description: str
 
 
+class SummarySection(BaseModel):
+    """구간별 요약 1개 (mode=sections). 쪽 범위는 원문 기준."""
+    title: str
+    page_from: int
+    page_to: int
+    summary: str
+    key_points: list[str]
+
+
 class Summary(BaseModel):
     overview: str
     key_points: list[KeyPoint]
     conclusion: str
+    mode: SummaryMode = "default"
+    sections: list[SummarySection] = Field(default_factory=list, description="구간별 요약 (sections 모드에서 나눌 수 없으면 빈 목록)")
 
 
 class Keyword(BaseModel):

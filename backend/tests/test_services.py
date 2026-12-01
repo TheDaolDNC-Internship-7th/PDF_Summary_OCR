@@ -53,3 +53,42 @@ def test_summary_strips_block_markers():
     out = _clean({"overview": "[제목] 2026년 계획 [본문] 현재 문서는", "key_points": [{"title": "[표] 일정", "description": "1단계"}],
                   "conclusion": "", "keywords": []})
     assert out["overview"] == "2026년 계획 현재 문서는" and out["key_points"][0]["title"] == "일정"
+
+
+# ------------------------------------------------------------- 구간별 요약: 구간 나누기
+def _p(no, text):
+    return {"page_no": no, "text": text}
+
+
+def test_split_sections_by_title_blocks():
+    from app.services.summarize import split_sections
+    body = "[본문] " + "가" * 900
+    pages = [_p(1, f"[제목] 1. 추진 배경\n\n{body}"), _p(2, body),
+             _p(3, f"{body}\n\n[제목] 2. 추진 계획\n\n{body}"), _p(4, body),
+             _p(5, f"[제목] 3. 기대 효과\n\n{body}")]
+    secs = split_sections(pages, min_chars=1500, max_sections=8)
+    assert [s["heading"] for s in secs] == ["1. 추진 배경", "2. 추진 계획", "3. 기대 효과"]
+    assert [(s["page_from"], s["page_to"]) for s in secs] == [(1, 3), (3, 4), (5, 5)]   # 3쪽 앞부분은 1구간에 이어짐
+    assert "[p.3]" in secs[0]["text"] and "2. 추진 계획" not in secs[0]["text"]
+
+
+def test_split_sections_merges_small_and_caps_count():
+    from app.services.summarize import split_sections
+    pages = [_p(i, f"[제목] 슬라이드 {i}\n[본문] " + "나" * 400) for i in range(1, 21)]   # 쪽마다 제목 (발표 자료)
+    secs = split_sections(pages, min_chars=1500, max_sections=4)
+    assert 2 <= len(secs) <= 4 and secs[0]["page_from"] == 1 and secs[-1]["page_to"] == 20
+    assert all(b["page_from"] == a["page_to"] + 1 for a, b in zip(secs, secs[1:]))      # 빠짐·겹침 없음
+
+
+def test_split_sections_without_structure_falls_back_to_pages():
+    from app.services.summarize import split_sections
+    pages = [_p(i, "다" * 1000) for i in range(1, 7)]              # 제목 표시 없음 (예전 문서·레이아웃 없는 OCR)
+    secs = split_sections(pages, min_chars=1500, max_sections=8)
+    assert len(secs) >= 2 and all(s["heading"] is None for s in secs)
+    numbered = [_p(1, "제1장 총칙\n" + "라" * 2000), _p(2, "제2장 운영\n" + "라" * 2000)]
+    assert [s["heading"] for s in split_sections(numbered, 1500, 8)] == ["제1장 총칙", "제2장 운영"]
+
+
+def test_split_sections_short_document_is_not_split():
+    from app.services.summarize import split_sections
+    assert split_sections([_p(1, "[제목] A\n[본문] 짧은 글"), _p(2, "[제목] B\n[본문] 짧은 글")], 1500, 8) == []

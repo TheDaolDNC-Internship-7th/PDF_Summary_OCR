@@ -57,6 +57,12 @@ CREATE TABLE IF NOT EXISTS summaries (
     created_at  TIMESTAMPTZ  NOT NULL DEFAULT now()
 );
 
+-- v0.15: 요약 방식(기본/구간별)과 구간별 요약 (이미 있으면 무동작)
+ALTER TABLE summaries ADD COLUMN IF NOT EXISTS mode VARCHAR(10) NOT NULL DEFAULT 'default'
+    CHECK (mode IN ('default', 'sections'));
+ALTER TABLE summaries ADD COLUMN IF NOT EXISTS sections JSONB NOT NULL DEFAULT '[]'
+    CHECK (jsonb_typeof(sections) = 'array');               -- [{title, page_from, page_to, summary, key_points[]}]
+
 -- 3.4 keywords: 키워드 (FR-05·08) — idx 는 화면 표시 순서
 CREATE TABLE IF NOT EXISTS keywords (
     document_id BIGINT       NOT NULL REFERENCES documents (id) ON DELETE CASCADE,

@@ -139,6 +139,14 @@ details summary { cursor: pointer; }
 .points { margin: 0; padding-left: 22px; }
 .points li { margin: 6px 0; }
 .point-title { color: var(--accent); }
+.summary-mode { align-items: center; }
+.sections { margin: 0; padding-left: 22px; }
+.section-item { margin: 10px 0; }
+.section-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.section-pages { font-size: 12px; color: #6b7280; background: #f1f3f6; border-radius: 4px; padding: 0 6px; }
+.section-item p { margin: 4px 0; }
+.section-item ul { margin: 2px 0; padding-left: 18px; }
+.section-item ul li { margin: 2px 0; }
 .actions { display: flex; gap: 8px; margin: 22px 0 8px; }
 
 /* SCR-04 키워드 */

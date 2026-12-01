@@ -12,7 +12,14 @@ export interface UploadResponse {            // IF-01
 }
 
 export interface KeyPoint { title: string; description: string }
-export interface Summary { overview: string; key_points: KeyPoint[]; conclusion: string }
+/** 요약 방식: default = 전체 요약 1개 (기존) · sections = 내용 구간별 요약 + 전체 요약 */
+export type SummaryMode = 'default' | 'sections'
+/** 구간별 요약 1개 (쪽 범위는 원문 기준) */
+export interface SummarySection { title: string; page_from: number; page_to: number; summary: string; key_points: string[] }
+export interface Summary {
+  overview: string; key_points: KeyPoint[]; conclusion: string
+  mode?: SummaryMode; sections?: SummarySection[]          // 예전 서버 응답에는 없을 수 있음
+}
 export interface Keyword { word: string; category: string; pages: number[] }
 
 export interface SummaryResponse {           // IF-02
