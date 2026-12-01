@@ -334,3 +334,20 @@ def test_real_doc_tables_become_markdown():
     pdf = Path(__file__).resolve().parents[2] / "bench" / "samples_real" / "arch_10p.pdf"
     tables = [b["text"] for b in pdf_layout.text_blocks(pymupdf.open(pdf)[1]) if b["type"] == "table"]
     assert tables and tables[0].startswith("| 계층 | 구성요소 | 역할 | 소스 위치 | 관련 요구사항 |\n|---|---|---|---|---|")
+
+
+def test_table_worker_crash_is_isolated():
+    """자식 프로세스가 죽어도(세그폴트 포함) 부모는 살아서 표 없이 진행."""
+    import sys
+    abort = [sys.executable, "-c", "import os; os.abort()"]
+    assert pdf_layout._run_table_worker(abort, b"%PDF-1.4 fake", 30) == []
+    badexit = [sys.executable, "-c", "import sys; sys.exit(3)"]
+    assert pdf_layout._run_table_worker(badexit, b"%PDF-1.4 fake", 30) == []
+
+
+def test_safe_find_tables_skips_pages_without_lines(monkeypatch):
+    """벡터 선이 없으면 자식 프로세스를 띄우지 않는다."""
+    doc = pymupdf.open()
+    doc.new_page().insert_text((72, 72), "plain text no lines")
+    monkeypatch.setattr("subprocess.run", lambda *a, **k: (_ for _ in ()).throw(AssertionError("must not spawn")))
+    assert pdf_layout._safe_find_tables(doc[0]) == []

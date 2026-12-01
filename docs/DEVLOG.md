@@ -1,6 +1,17 @@
 # DEVLOG.md
 
-## v0.16 (예정) — 2026-12-01 · UI 개선: 구간별 요약 번호 넘김 · 로컬 모델만 · 그림 속 글자 항상 읽기 · 넓은 화면 (ARCHITECTURE D20)
+## v0.17 (예정) — 2026-12-01 · sub-office-to-pdf 통합: Office(docx/xlsx/pptx) 업로드 (ARCHITECTURE D21)
+- 가져옴 (sub-office-to-pdf `242ba24`, v0.15 기준 브랜치 → v0.16 위에 합침. git merge 대신 작업 트리에만 반영, 커밋은 사용자)
+  - 백엔드: `services/office.py` (LibreOffice headless 로 PDF 변환), `libre_office_install.py` (시작 시 없으면 OS 별 자동 설치, `PDFBRIEF_SKIP_OFFICE_INSTALL=1` 로 끔),
+    업로드 검증(ZIP 핵심 부품 / OLE 서명), `file_type='office'` (schema.sql 제약 자동 갱신), `/file` 변환 PDF, `/api/config.office`, config `office.{bin,timeout_s}`·허용 확장자
+  - 표 탐색 격리: `find_tables()` 세그폴트(LibreOffice 변환본) 대비 자식 프로세스(`_tables_child.py`)에서 실행
+  - 화면: Office 파일 선택·변환기 없음 안내·변환 대기 미리보기·'Office 문서 변환 중…'·모델 패널 'Office 변환'·문서 정보 'Office 변환'·MSG-01 문구
+  - 테스트: `test_office.py`(가짜 soffice 로 검증·변환·업로드), `test_office_install.py`, 표 격리 2개, `Processing.test.tsx`
+- 충돌 해결: `Processing.tsx` (v0.16 의 '그림 속 글자 항상 읽기'·구간별 안내 + Office 안내), `format.ts` (Office 변환 표시 + openai 이전 저장분 주석)
+- 스모크: MSG-01 예시를 `.docx` → `.txt` (docx 가 이제 허용), 'Office 변환기 없음 안내' 확인 추가
+- 확인: backend pytest 137 (+18), frontend 22 + tsc, 화면 스모크 57/57. 이 PC 에 LibreOffice 가 없어 실제 변환은 미확인 (사용자)
+
+## v0.16 — 2026-12-01 · UI 개선: 구간별 요약 번호 넘김 · 로컬 모델만 · 그림 속 글자 항상 읽기 · 넓은 화면 (ARCHITECTURE D20)
 - 구간별 요약: 통째 나열 → 1·2·3… 번호와 ‹ › 로 한 구간씩 카드 (`SectionPager`, '3 / 6 구간', 번호 툴팁에 제목·쪽 범위)
 - ChatGPT 제거 (화면·로직): 요약 모델 선택지·MSG-07 안내·모델 패널 항목, `OPENAI_API_KEY`(.env.example), config `ai.llm.openai`, `config.openai_key`,
   LocalAI 키 확인. IF-02 `llm` 은 `local`/`ollama` 만 (`openai` 422). DB 제약은 이전 저장분 호환으로 유지

@@ -1,7 +1,8 @@
 // 파일 선택 즉시 검사 (SCR-01 화면 기능 1). 최종 검사(파일 서명)는 백엔드가 한 번 더 한다.
 import { MSG, sizeLimitMessage } from '../messages'
 
-export const DEFAULT_EXTS = ['.pdf', '.png', '.jpg', '.jpeg', '.tif', '.tiff', '.hwp', '.hwpx']
+export const DEFAULT_EXTS = ['.pdf', '.png', '.jpg', '.jpeg', '.tif', '.tiff', '.hwp', '.hwpx',
+  '.docx', '.xlsx', '.pptx', '.doc', '.xls', '.ppt']
 
 export function extOf(name: string): string {
   const i = name.lastIndexOf('.')
@@ -23,6 +24,11 @@ export function isPdf(file: File): boolean {
 /** 한글 문서(.hwp/.hwpx) — 브라우저가 직접 못 그려, 업로드 후 백엔드가 변환한 PDF 로 미리보기 */
 export function isHwp(file: File | { name: string }): boolean {
   return ['.hwp', '.hwpx'].includes(extOf(file.name))
+}
+
+/** Office 문서(docx/xlsx/pptx/doc/xls/ppt) — HWP 와 마찬가지로 변환 후 미리보기 */
+export function isOffice(file: File | { name: string }): boolean {
+  return ['.docx', '.xlsx', '.pptx', '.doc', '.xls', '.ppt'].includes(extOf(file.name))
 }
 
 /** '보고서.hwp' → '보고서.pdf' (변환 미리보기 파일 이름) */

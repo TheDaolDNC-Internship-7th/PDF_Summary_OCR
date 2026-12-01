@@ -4,6 +4,7 @@ PDF: 쪽마다 구조를 분석해(pdf_layout) 텍스트 레이어를 먼저 쓰
      글자 없는 스캔·인포그래픽 쪽은 쪽 전체, 글자가 있는 쪽은 큰 그림 영역만('그림 속 글자도 읽기'), 빈 쪽은 건너뜀.
 이미지(PNG/JPEG/TIFF): 전부 OCR. 여러 장짜리 TIFF 는 장마다 한 페이지.
 HWP/HWPX: rhwp 로 PDF 변환 뒤 PDF 경로로 처리 (추출 결과는 변환본 기준).
+Office(docx/xlsx/pptx/doc/xls/ppt): LibreOffice 로 PDF 변환 뒤 PDF 경로로 처리.
 
 결과는 쪽마다 블록 [{type, text, bbox(0~1000)}] (화면의 종류 표시·표·미리보기 겹쳐 보기)과,
 블록을 '[종류] 내용' 으로 이은 text (요약·검색용). 블록이 없는 쪽(빈 쪽·레이아웃 없는 OCR)은 blocks=None.
@@ -27,6 +28,7 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 from ..errors import AppError, ExtractFailed, FileTooLarge, InvalidFileType, TooManyPages
 from .ai import AIService
 from .hwp import to_pdf
+from . import office
 from . import pdf_layout
 from .surya import _html_tables, parse_surya_blocks
 
@@ -44,6 +46,18 @@ SIGNATURES = {
     ".tiff": [b"II*\x00", b"MM\x00*"],
     ".hwp": [b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"],   # HWP 5.0 = OLE 복합 문서
     ".hwpx": [b"PK\x03\x04"],                        # HWPX = ZIP (내부는 _is_hwpx 로 2차 확인)
+    ".docx": [b"PK\x03\x04"],                        # Office Open XML = ZIP (내부는 _is_office_xml 로 2차 확인)
+    ".xlsx": [b"PK\x03\x04"],
+    ".pptx": [b"PK\x03\x04"],
+    ".doc": [b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"],    # 구형 Office = OLE 복합 문서
+    ".xls": [b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"],
+    ".ppt": [b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"],
+}
+
+_OFFICE_XML_MARKERS = {
+    ".docx": "word/document.xml",
+    ".xlsx": "xl/workbook.xml",
+    ".pptx": "ppt/presentation.xml",
 }
 
 
@@ -56,8 +70,17 @@ def _is_hwpx(data: bytes) -> bool:
     return "mimetype" in names and any("content.hpf" in n for n in names)
 
 
+def _is_office_xml(data: bytes, ext: str) -> bool:
+    """ZIP 안에 종류별 핵심 부품이 있는지 (docx/xlsx/pptx 서로 뒤바뀐 파일 판별)."""
+    try:
+        names = zipfile.ZipFile(io.BytesIO(data)).namelist()
+    except zipfile.BadZipFile:
+        return False
+    return _OFFICE_XML_MARKERS[ext] in names
+
+
 def validate(data: bytes, filename: str, cfg: dict) -> str:
-    """통과하면 'pdf' | 'image' | 'hwp' 반환."""
+    """통과하면 'pdf' | 'image' | 'hwp' | 'office' 반환."""
     up = cfg.get("upload", {})
     ext = Path(filename).suffix.lower()
     if ext not in up.get("allowed_exts", list(SIGNATURES)):
@@ -75,7 +98,15 @@ def validate(data: bytes, filename: str, cfg: dict) -> str:
         raise InvalidFileType(f"파일 내용이 {ext} 형식이 아님 (서명 불일치)")
     if ext == ".hwpx" and not _is_hwpx(data):
         raise InvalidFileType("HWPX 표시(zip)가 아님 (내부 구조 불일치)")
-    return "pdf" if ext == ".pdf" else ("hwp" if ext in (".hwp", ".hwpx") else "image")
+    if ext in _OFFICE_XML_MARKERS and not _is_office_xml(data, ext):
+        raise InvalidFileType(f"{ext} 내부 구조가 아님 (다른 종류의 zip)")
+    if ext == ".pdf":
+        return "pdf"
+    if ext in (".hwp", ".hwpx"):
+        return "hwp"
+    if ext in office.OFFICE_EXTS:
+        return "office"
+    return "image"
 
 
 # --------------------------------------------------------------- OCR 결과 정리
@@ -242,9 +273,9 @@ class Extracted(NamedTuple):
 
 
 def preview_path(stored_path: str | Path, file_type: str) -> Path:
-    """화면 미리보기에 쓸 파일. HWP 는 원본 옆의 변환 PDF 사이드카 (<uuid>.hwp → <uuid>.pdf)."""
+    """화면 미리보기에 쓸 파일. HWP·Office 는 원본 옆의 변환 PDF 사이드카 (<uuid>.hwp → <uuid>.pdf)."""
     p = Path(stored_path)
-    return p.with_suffix(".pdf") if file_type == "hwp" else p
+    return p.with_suffix(".pdf") if file_type in ("hwp", "office") else p
 
 
 class _FigJob(NamedTuple):
@@ -315,6 +346,12 @@ def extract(data: bytes, kind: str, ai: AIService, cfg: dict, image_ocr: bool | 
             emit(0, 0, "convert")
             # HWP/HWPX → PDF 바이트로 바꾼 뒤 아래 PDF 경로로 처리. 원본 kind 는 호출자가 보관.
             data, _manifest = to_pdf(data, ".hwpx" if data[:2] == b"PK" else ".hwp", cfg)
+            converted, kind = data, "pdf"
+        if kind == "office":
+            emit(0, 0, "convert")
+            # Office → PDF 바이트로 바꾼 뒤 아래 PDF 경로로 처리. 원본 kind 는 호출자가 보관.
+            # 접미사는 임시 파일 이름일 뿐, LibreOffice 가 내용을 보고 형식을 판별한다.
+            data, _manifest = office.to_pdf(data, ".docx" if data[:2] == b"PK" else ".doc", cfg)
             converted, kind = data, "pdf"
         if kind == "pdf":
             try:

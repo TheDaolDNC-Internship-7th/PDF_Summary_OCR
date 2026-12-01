@@ -8,7 +8,7 @@
 | 백엔드 | Python ≥3.10, FastAPI + uvicorn, uv — `backend/`, 포트 8000, 실행 `uv run python -m app` | 구현 (가짜 AI 로 API 검증) |
 | HTTPS | 선택 (기본 끔). `HTTPS_ENABLED`·`SSL_CERTFILE`·`SSL_KEYFILE` (config.yaml `server` 보다 우선), 로컬 인증서는 mkcert. 프론트 프록시는 `API_URL=https://…` + `NODE_EXTRA_CA_CERTS`/`API_INSECURE` | D18 |
 | DB | **PostgreSQL 16 + pgvector 0.5+ · pg_trgm**, 드라이버 psycopg 3 (연결 풀). Docker `pgvector/pgvector:pg16`, 컨테이너 `pdfbrief-db`, 127.0.0.1:5432, 접속 정보 `.env` DATABASE_URL | D12 (D8 대체) |
-| 텍스트 추출 | PyMuPDF 텍스트 레이어 우선 + 쪽 구조 분석으로 OCR 대상 선정 → OCR 이 비운 그림은 그림 읽기 모델로 채움. 결과는 쪽마다 블록(제목·본문·표·그림, 읽기 순서, 표는 마크다운). HWP/HWPX 는 rhwp 로 PDF 변환 후 같은 경로 | D3, D13, D14, D15, D17 |
+| 텍스트 추출 | PyMuPDF 텍스트 레이어 우선 + 쪽 구조 분석으로 OCR 대상 선정 → OCR 이 비운 그림은 그림 읽기 모델로 채움. 결과는 쪽마다 블록(제목·본문·표·그림, 읽기 순서, 표는 마크다운). HWP/HWPX 는 rhwp, Office(docx/xlsx/pptx/doc/xls/ppt)는 LibreOffice 로 PDF 변환 후 같은 경로 | D3, D13, D14, D15, D17, D21 |
 | 모델 서빙 | **llama.cpp `llama-server`** (백엔드가 자동 기동/종료), GGUF. 외부 AI API 는 쓰지 않음 (v0.16 ChatGPT 제거) | D6, D7, D20 |
 | OCR 모델 | 1순위 Unlimited-OCR-2 Q6_K (패치 llama.cpp b11913) → 없으면 Gemma 4 E2B 비전 | 후보 (최종 선정 전) |
 | 그림 읽기 모델 | **Surya 2.5 Q8_0** (`ai.figure`, Datalab, `--special`) — OCR 이 비워 둔 그래프·인포그래픽 블록과 본문 쪽의 그림 영역(기본 켬)을 조각마다 1회 판독. 가중치 라이선스 확인 필요 | D17 (D15 의 Gemma 대체) |
@@ -228,6 +228,18 @@ documents 1─1..N pages · 1─0..1 summaries(다시 요약하면 덮어씀) ·
   (최소 380px) — 큰 모니터에서 미리보기도 커짐. 직접 끌어 조절하면 그 폭을 저장, 막대 더블클릭이면 다시 자동.
 - **결과 후 다시 요약**: 결과가 나오면 요약하기는 비활성이지만, 요약 방식을 결과와 다르게 바꾸면 다시 활성 → 같은 문서를 업로드 없이 IF-02 만 다시 호출
   (D9 의 '업로드가 끝났으면 요약만 재호출' 과 같은 경로). 다시 요약하면 이전 결과는 덮어씀 (summaries 문서당 1건).
+### D21. Office(docx/xlsx/pptx·doc/xls/ppt)는 LibreOffice 로 PDF 변환해 기존 경로로 처리 (2026-12-01, sub-office-to-pdf 통합)
+- D13(HWP)과 같은 구조: 업로드 검증 → `office.to_pdf` (soffice `--headless --convert-to pdf`, 변환마다 임시 사용자 프로필) → PDF 추출 경로.
+  변환 실패·시간 초과(`office.timeout_s`, 기본 180초)는 MSG-03. 원본 + 변환본 사이드카 `<uuid>.pdf`, DB `file_type='office'` (schema.sql 제약 자동 갱신).
+- 검증: 서명(ZIP / OLE) + ZIP 안 핵심 부품(`word/document.xml`·`xl/workbook.xml`·`ppt/presentation.xml`)으로 확장자와 내용이 맞는지 확인.
+- 변환기 탐색: `office.bin` → `OFFICE_BIN` → `LIBREOFFICE_BIN`/`SOFFICE_BIN` → PATH → macOS 앱 경로. `/api/config.office` 로 준비 여부를 알려
+  변환기 없는 PC 에서는 선택 즉시 안내(`OFFICE_UNAVAILABLE`), 모델 목록 패널에 'Office 변환' 행.
+- **자동 설치**: 백엔드 시작(lifespan) 때 soffice 가 없으면 OS 별 설치 시도(macOS brew cask, Linux `sudo -n` apt/dnf, Windows winget).
+  실패해도 시작은 계속(Office 만 비활성). pytest 중이거나 `PDFBRIEF_SKIP_OFFICE_INSTALL=1` 이면 건너뜀.
+  설치가 끝날 때까지(최대 20분) 서버 시작이 기다리는 점은 남은 과제.
+- **표 탐색 격리**: PyMuPDF `find_tables()` 가 LibreOffice 변환본 일부에서 세그폴트를 냄(실측) → 벡터 선이 있는 쪽만 자식 프로세스
+  (`services/_tables_child.py`)에서 실행, 죽거나 60초 넘으면 표 없이 진행. 모든 PDF 에 적용되므로 선이 있는 쪽마다 프로세스 1개 + PDF 전체 직렬화 비용이 생김
+  (큰 문서 추출 시간 실측 필요).
 
 ## 측정 결과 — llama.cpp (M1 Pro 16GB, llama.cpp build 12774, 합성 샘플)
 

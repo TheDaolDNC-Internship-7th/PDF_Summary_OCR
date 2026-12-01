@@ -29,6 +29,10 @@ function rows(cfg: ClientConfig): Row[] {
     out.push({ role: 'HWP 변환', model: { name: 'rhwp', available: cfg.hwp.available, reason: cfg.hwp.available ? null : cfg.hwp.detail },
       status: cfg.hwp.available ? 'active' : 'off', note: '한글 → PDF' })
   }
+  if (cfg.office) {
+    out.push({ role: 'Office 변환', model: { name: 'LibreOffice', available: cfg.office.available, reason: cfg.office.available ? null : cfg.office.detail },
+      status: cfg.office.available ? 'active' : 'off', note: 'Word·Excel·PPT → PDF' })
+  }
   return out
 }
 
