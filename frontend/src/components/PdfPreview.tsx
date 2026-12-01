@@ -53,11 +53,12 @@ function ZoomButton({ onClick }: { onClick: () => void }) {
   )
 }
 
-export function PdfPreview({ file, onInfo, overlayPages, onBlockHover }: {
+export function PdfPreview({ file, onInfo, overlayPages, onBlockHover, onBlockClick }: {
   file: File | null
   onInfo?: (i: { pages: number; needsOcr: boolean }) => void
   /** 추출 결과 쪽들 — 있으면 현재 쪽의 블록을 겹쳐 보여준다 */
   onBlockHover?: (block: string | null) => void
+  onBlockClick?: (block: string) => void
   overlayPages?: PageText[] | null
 }) {
   const [showBlocks, setShowBlocks] = useState(true)
@@ -72,6 +73,8 @@ export function PdfPreview({ file, onInfo, overlayPages, onBlockHover }: {
           const [x1, y1, x2, y2] = b.bbox!
           return (
             <button type="button" key={i} className={`block-box bbox-${b.type.toLowerCase()}`} title={`${i + 1} · ${b.type}`}
+              aria-label={`${pageNo}쪽 ${i + 1}번 블록 원문 보기`}
+              onClick={() => onBlockClick?.(`${pageNo}:${i}`)}
               onFocus={() => onBlockHover?.(`${pageNo}:${i}`)}
               onBlur={() => onBlockHover?.(null)}
               onMouseEnter={() => onBlockHover?.(`${pageNo}:${i}`)}
