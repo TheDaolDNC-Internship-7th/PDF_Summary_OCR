@@ -32,6 +32,7 @@ function savedPreviewWidth(): number | null {
 
 type Job =
   | { stage: 'idle'; docId?: number }                                     // docId: 목록에서 연 '요약 전' 문서
+  | { stage: 'loading' }                                                 // 저장 문서 상세 조회 중에는 이전 문서 ID를 보유하지 않음
   | { stage: Stage; docId?: number; uploadPct: number; startedAt: number; progress?: ExtractProgress }
   | { stage: 'error'; docId?: number; error: ApiError }
   | { stage: 'done'; docId: number }
@@ -110,6 +111,7 @@ export default function App() {
 
   /** 요약하기 / 다시 시도. summaryOnly: 업로드가 이미 끝났으면 IF-02 만 다시 */
   const run = async (summaryOnly: boolean) => {
+    if (job.stage === 'loading') return
     let docId = summaryOnly ? job.docId : undefined
     const startedAt = Date.now()
     clearBlockLink()                                       // 같은 문서를 다시 요약해도 예전 블록 강조·이동이 남지 않게
@@ -160,6 +162,7 @@ export default function App() {
   /** 문서 목록에서 열기: 저장된 결과를 불러온다 (다시 요약하지 않음) */
   const openSaved = async (id: number, name: string) => {
     const request = ++savedRequest.current
+    setJob({ stage: 'loading' })
     setFile(null)
     setConverted(null)
     setResult(null)
@@ -206,10 +209,12 @@ export default function App() {
   const doneMode = result?.summary?.mode ?? 'default'
   const modeChanged = job.stage === 'done' && summaryMode !== doneMode
   const linkedDoc = job.stage === 'done' ? result : null
-  const canSubmit = !busy && (!!file || job.docId !== undefined) && !shownFileError && (job.stage !== 'done' || modeChanged)
-  const blockedReason = busy ? '처리 중입니다'
+  const savedLoading = job.stage === 'loading'
+  const docId = 'docId' in job ? job.docId : undefined
+  const canSubmit = !savedLoading && !busy && (!!file || docId !== undefined) && !shownFileError && (job.stage !== 'done' || modeChanged)
+  const blockedReason = savedLoading ? '문서를 불러오는 중입니다' : busy ? '처리 중입니다'
     : job.stage === 'done' && !modeChanged ? "이미 이 방식으로 요약했습니다. 요약 방식을 바꾸거나 '새 문서 요약'으로 새로 시작하세요"
-    : !file && job.docId === undefined ? '파일을 먼저 선택하세요' : shownFileError ? '선택한 파일을 사용할 수 없습니다' : null
+    : !file && docId === undefined ? '파일을 먼저 선택하세요' : shownFileError ? '선택한 파일을 사용할 수 없습니다' : null
 
   return (
     <div className="app">
@@ -232,7 +237,7 @@ export default function App() {
             summaryMode={summaryMode} onSummaryMode={setSummaryMode}
             // 업로드가 끝난 문서(목록에서 연 요약 전 문서, 요약 실패 후 모델을 바꾼 경우)는 요약(IF-02)만 다시
             // 결과 화면에서 요약 방식만 바꾼 경우도 업로드 없이 요약만 다시
-            onSubmit={() => run(job.docId !== undefined && (job.stage === 'idle' || job.stage === 'error' || job.stage === 'done'))}
+            onSubmit={() => run(docId !== undefined && (job.stage === 'idle' || job.stage === 'error' || job.stage === 'done'))}
           />
           <div className="workspace" ref={workspace} style={{ gridTemplateColumns: `${shownPreviewW}px 16px minmax(0, 1fr)` }}>
             <aside className="card preview-card">
@@ -248,6 +253,7 @@ export default function App() {
             </aside>
             <Splitter width={shownPreviewW} min={PREVIEW_MIN} max={maxPreviewW} defaultWidth={autoPreviewW} onChange={changePreviewW} />
             <main className="card result-card">
+              {savedLoading && <div className="placeholder" role="status">문서 불러오는 중…</div>}
               {job.stage === 'idle' && !result && (
                 <div className="placeholder">
                   {job.docId !== undefined ? '아직 요약하지 않은 문서입니다. 요약하기를 누르세요.'
