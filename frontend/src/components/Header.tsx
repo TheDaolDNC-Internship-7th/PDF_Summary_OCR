@@ -3,9 +3,9 @@
 import type { ReactNode } from 'react'
 export type Tab = 'upload' | 'list'
 
-interface Props { tab: Tab; onTab: (t: Tab) => void; onHome: () => void; homeTitle: string; fakeMode: boolean; center?: ReactNode }
+interface Props { tab: Tab; onTab: (t: Tab) => void; onHome: () => void; homeTitle: string; fakeMode: boolean; center?: ReactNode; jobPill?: ReactNode }
 
-export function Header({ tab, onTab, onHome, homeTitle, fakeMode, center }: Props) {
+export function Header({ tab, onTab, onHome, homeTitle, fakeMode, center, jobPill }: Props) {
   return (
     <header className="header">
       <h1>
@@ -16,6 +16,7 @@ export function Header({ tab, onTab, onHome, homeTitle, fakeMode, center }: Prop
       </h1>
       {center && <div className="header-center">{center}</div>}
       <nav className="tabs">
+        {jobPill}
         <button className={tab === 'upload' ? 'active' : ''} onClick={() => onTab('upload')}>요약하기</button>
         <button className={tab === 'list' ? 'active' : ''} onClick={() => onTab('list')}>문서 목록</button>
       </nav>

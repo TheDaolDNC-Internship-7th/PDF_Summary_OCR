@@ -53,20 +53,53 @@ def _store_upload(cfg: dict, data: bytes, name: str, kind: str, ex: extract.Extr
                           ocr_pages=ocr_pages, extract_s=round(took, 2))
 
 
-def _upload_events(ai, cfg: dict, data: bytes, name: str, kind: str, image_ocr):
+def _record_extract(job_id: str, ev) -> None:
+    """추출 진행 1건을 작업 레지스트리에 기록한다 (알약용)."""
+    try:
+        if isinstance(ev, dict):
+            from ..services import jobs as jobstore
+            jobstore.update_progress(job_id, {"stage": "extracting", "step": ev.get("step"),
+                                              "page": ev.get("page"), "pages": ev.get("pages")})
+    except Exception:
+        pass
+
+
+def _track_extract(job_id: str | None, on_progress):
+    """추출 진행 알림을 작업 레지스트리에도 기록하고 원래 곳으로 전달한다."""
+    if job_id is None or on_progress is None:
+        return on_progress
+
+    def _wrapped(ev):
+        _record_extract(job_id, ev)
+        return on_progress(ev)
+    return _wrapped
+
+
+def _upload_events(ai, cfg: dict, data: bytes, name: str, kind: str, image_ocr, job_id: str | None = None):
     """진행 NDJSON 줄 생성기: {"page", "pages", "step"} … 마지막 줄 {"done": true, "result" | "error"}.
     추출은 별도 스레드에서 돌리고, 진행 알림을 큐로 받아 한 줄씩 내보낸다."""
     q: queue.Queue = queue.Queue()
 
     def worker():
+        from ..services import jobs as jobstore
         try:
-            ex = extract.extract(data, kind, ai, cfg, image_ocr=image_ocr, on_progress=q.put)
-            q.put({"done": True, "result": _store_upload(cfg, data, name, kind, ex, image_ocr).model_dump()})
+            ex = extract.extract(data, kind, ai, cfg, image_ocr=image_ocr,
+                                 on_progress=_track_extract(job_id, q.put))
+            res = _store_upload(cfg, data, name, kind, ex, image_ocr)
+            if job_id is not None:
+                jobstore.link_document(job_id, res.document_id, res.file_name)
+            q.put({"done": True, "result": res.model_dump()})
         except AppError as e:
             log.warning("upload %r: %s %s (%s)", name, e.code, e.detail, e.msg_id)
+            if job_id is not None:
+                jobstore.fail_job(job_id, e.payload()["error"])
             q.put({"done": True, "error": e.payload()["error"]})
         except Exception as e:                                # 처리 못 한 오류도 스트림 형식으로
             log.exception("streamed upload failed")
+            if job_id is not None:
+                jobstore.fail_job(job_id, {"code": "INTERNAL", "msg_id": None,
+                                            "message": "서버 내부 오류가 발생했습니다.",
+                                            "detail": str(e)[:300]})
             q.put({"done": True, "error": {"code": "INTERNAL", "msg_id": None,
                                            "message": "서버 내부 오류가 발생했습니다.", "detail": str(e)[:300]}})
 
@@ -86,11 +119,26 @@ def upload(request: Request, file: UploadFile = File(...),
     data = file.file.read()
     name = Path(file.filename or "upload").name
     kind = extract.validate(data, name, cfg)                  # 형식·크기 오류는 스트리밍 전에 일반 오류 응답으로
+    from ..services import jobs as jobstore
+    tracked = jobstore.create_upload_job(name, _ai(request))  # 알약용: 서버 등록은 요청 도착 즉시
+    tracked_id = tracked["job_id"]
+    jobstore.wait_extract_turn(tracked_id)                     # 추출은 한 번에 하나씩 (FIFO)
     if stream:
-        return StreamingResponse(_upload_events(_ai(request), cfg, data, name, kind, image_ocr),
+        return StreamingResponse(_upload_events(_ai(request), cfg, data, name, kind, image_ocr, tracked_id),
                                  media_type="application/x-ndjson")
-    ex = extract.extract(data, kind, _ai(request), cfg, image_ocr=image_ocr)
-    return _store_upload(cfg, data, name, kind, ex, image_ocr)
+    try:
+        ex = extract.extract(data, kind, _ai(request), cfg, image_ocr=image_ocr,
+                             on_progress=lambda ev: _record_extract(tracked_id, ev))
+        res = _store_upload(cfg, data, name, kind, ex, image_ocr)
+        jobstore.link_document(tracked_id, res.document_id, res.file_name)
+        return res
+    except AppError as e:
+        jobstore.fail_job(tracked_id, e.payload()["error"])
+        raise
+    except Exception as e:                                     # 공용 500 핸들러가 로그·응답 처리
+        jobstore.fail_job(tracked_id, {"code": "INTERNAL", "msg_id": None,
+                                       "message": "서버 내부 오류가 발생했습니다.", "detail": str(e)[:300]})
+        raise
 
 
 # ------------------------------------------------------------------ IF-02
@@ -98,17 +146,23 @@ def upload(request: Request, file: UploadFile = File(...),
 def summarize_document(doc_id: int, request: Request, background: BackgroundTasks, body: SummaryRequest | None = None):
     cfg = config.get()
     _doc_or_404(doc_id)
-    body = body or SummaryRequest()
-    llm = normalize_llm(body.llm)
-    pages = db.get_pages(doc_id)
-    ai = _ai(request)
-    summary, keywords, model, took = summarize.summarize(pages, llm, ai, cfg, mode=body.mode)
-    db.save_summary(doc_id, summary, keywords, llm, model, round(took, 2))
-    background.add_task(search.index_safely, doc_id, ai, cfg)          # 유사 문서 검색용 색인 (응답 후)
-    log.info("summary document=%s llm=%s mode=%s sections=%d model=%s keywords=%d elapsed=%.2fs",
-             doc_id, llm, body.mode, len(summary["sections"]), model, len(keywords), took)
-    return SummaryResponse(document_id=doc_id, summary=summary, keywords=keywords, llm=llm, llm_model=model,
-                           elapsed_s=round(took, 2))
+    from ..services import jobs as jobstore
+    # 한 번에 한 파일: 파이프라인을 점유하고 통째로 처리 (변환·인식·OCR·임베딩·요약 직렬)
+    jobstore.wait_acquire_pipeline()
+    try:
+        body = body or SummaryRequest()
+        llm = normalize_llm(body.llm)
+        pages = db.get_pages(doc_id)
+        ai = _ai(request)
+        summary, keywords, model, took = summarize.summarize(pages, llm, ai, cfg, mode=body.mode)
+        db.save_summary(doc_id, summary, keywords, llm, model, round(took, 2))
+        search.index_safely(doc_id, ai, cfg)   # 임베딩 색인도 점유 안에서 (다음 파일과 겹치지 않게)
+        log.info("summary document=%s llm=%s mode=%s sections=%d model=%s keywords=%d elapsed=%.2fs",
+                 doc_id, llm, body.mode, len(summary["sections"]), model, len(keywords), took)
+        return SummaryResponse(document_id=doc_id, summary=summary, keywords=keywords, llm=llm, llm_model=model,
+                               elapsed_s=round(took, 2))
+    finally:
+        jobstore.release_pipeline()
 
 
 # ------------------------------------------------------------------ IF-03

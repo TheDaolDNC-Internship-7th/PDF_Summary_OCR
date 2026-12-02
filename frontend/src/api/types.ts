@@ -66,6 +66,21 @@ export interface ListItem {                  // 행 = 요약 결과 (문서 × �
   doc_modes?: SummaryMode[]     // 이 문서(업로드)에 저장된 요약 방식들 — 삭제하면 무엇이 남는지 안내
 }
 export interface DeleteResponse { document_id: number; mode: SummaryMode | null; document_deleted: boolean }
+
+/** 요약 작업 (비동기 큐). progress.section/sections 는 구간별 요약 진행률 */
+export type JobStatus = 'uploading' | 'extracting' | 'waiting' | 'extracted' | 'queued' | 'running' | 'done' | 'failed'
+export interface JobProgress {
+  stage: string; section?: number; sections?: number; title?: string
+  step?: string; page?: number; pages?: number; part?: number; parts?: number
+}
+export interface JobResult { document_id: number; summary: Summary; keywords: Keyword[]; llm: string; llm_model: string; elapsed_s: number }
+export interface JobInfo {
+  job_id: string; document_id: number | null; file_name: string; mode: SummaryMode; llm: string
+  status: JobStatus; progress: JobProgress | null; result: JobResult | null
+  error: { code?: string; msg_id?: string | null; message?: string; detail?: string } | null
+  created_at: number; started_at: number | null; finished_at: number | null
+}
+export interface JobListResponse { items: JobInfo[]; total_active: number }
 export interface ListResponse { items: ListItem[]; total: number; page: number; page_size: number }   // IF-03
 
 export interface SimilarItem { document_id: number; file_name: string; created_at: string; keywords: string[]; score: number }

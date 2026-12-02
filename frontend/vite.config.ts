@@ -11,7 +11,7 @@ export default defineConfig({
   build: { chunkSizeWarningLimit: 1500 },   // pdf.js 포함 — 로컬 실행 앱이라 분할하지 않음
   server: {
     port: 3000,
-    proxy: { '/api': { target: API, changeOrigin: true, secure } },
+    proxy: { '/api': { target: API, changeOrigin: true, secure, ws: true } },
   },
-  preview: { port: 3000, proxy: { '/api': { target: API, changeOrigin: true, secure } } },
+  preview: { port: 3000, proxy: { '/api': { target: API, changeOrigin: true, secure, ws: true } } },
 })

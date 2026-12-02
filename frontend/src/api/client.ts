@@ -3,7 +3,7 @@ import axios, { AxiosError } from 'axios'
 import { newStreamState, pushText, type ExtractProgress } from '../lib/progress'
 import { MSG, type MsgId } from '../messages'
 import type {
-  ClientConfig, DeleteResponse, DocumentDetail, ListResponse, SimilarResponse, SummaryMode, SummaryResponse, UploadResponse,
+  ClientConfig, DeleteResponse, DocumentDetail, JobInfo, JobListResponse, ListResponse, SimilarResponse, SummaryMode, SummaryResponse, UploadResponse,
 } from './types'
 
 export const http = axios.create({ baseURL: '/api' })
@@ -102,6 +102,13 @@ export const api = {
   summarize: (id: number, opts: { timeoutMs?: number; signal?: AbortSignal; mode?: SummaryMode } = {}) =>
     call<SummaryResponse>(http.post(`/documents/${id}/summary`, { llm: 'local', mode: opts.mode ?? 'default' },
       { timeout: opts.timeoutMs, signal: opts.signal })),
+
+  /** 요약 작업 큐 (WCS 대기열·이어보기용). 등록 후 즉시 반환, WS/poll 로 완료를 본다 */
+  createJob: (id: number, opts: { mode?: SummaryMode } = {}) =>
+    call<JobInfo>(http.post('/jobs', { document_id: id, llm: 'local', mode: opts.mode ?? 'default' }), 'MSG-04'),
+  jobs: () => call<JobListResponse>(http.get('/jobs')),
+  job: (jobId: string) => call<JobInfo>(http.get(`/jobs/${jobId}`)),
+  activeJob: (docId: number) => call<JobInfo | null>(http.get(`/documents/${docId}/active-job`)),
 
   /** IF-03 문서 목록·검색 */
   list: (q: string, page: number) => call<ListResponse>(http.get('/documents', { params: { q: q || undefined, page } })),

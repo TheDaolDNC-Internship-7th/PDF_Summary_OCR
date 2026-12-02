@@ -122,6 +122,32 @@ class ListResponse(BaseModel):                   # IF-03
     page_size: int
 
 
+class JobCreate(BaseModel):                      # 요약 작업 등록
+    document_id: int
+    mode: SummaryMode = "default"
+    llm: Literal["local", "ollama"] = "local"
+
+
+class JobInfo(BaseModel):
+    job_id: str
+    document_id: int | None = None       # 추출 전(업로드·추출중)에는 아직 없음
+    file_name: str
+    mode: SummaryMode = "default"
+    llm: str = "local"
+    status: Literal["uploading", "extracting", "waiting", "extracted", "queued", "running", "done", "failed"] = "queued"
+    progress: dict | None = None
+    result: SummaryResponse | None = None
+    error: dict | None = None
+    created_at: float = 0
+    started_at: float | None = None
+    finished_at: float | None = None
+
+
+class JobListResponse(BaseModel):
+    items: list[JobInfo]
+    total_active: int
+
+
 class SimilarItem(BaseModel):
     document_id: int
     file_name: str

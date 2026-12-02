@@ -2,7 +2,10 @@
 //                              SCR-05 문서 목록 → 저장된 결과 열기(다시 요약하지 않음)
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ApiError, api, toApiError } from './api/client'
-import type { ClientConfig, DocumentDetail, SummaryMode } from './api/types'
+import type { ClientConfig, DocumentDetail, JobInfo, SummaryMode } from './api/types'
+import { useJobs, waitForJob, waitForJobLink } from './lib/useJobs'
+import { findActiveJob, isFollowableJob, isPillJob, jobsByDoc, jobsSnapshotDiff, waitIndex } from './lib/jobs'
+import { JobPill } from './components/JobPill'
 import type { ExtractProgress } from './lib/progress'
 import { CompactBar } from './components/CompactBar'
 import { DocumentList } from './components/DocumentList'
@@ -38,7 +41,7 @@ function savedPreviewWidth(): number | null {
 type Job =
   | { stage: 'idle'; docId?: number }                                     // docId: 목록에서 연 '요약 전' 문서
   | { stage: 'loading' }                                                 // 저장 문서 상세 조회 중에는 이전 문서 ID를 보유하지 않음
-  | { stage: Stage; docId?: number; uploadPct: number; startedAt: number; progress?: ExtractProgress }
+  | { stage: Stage; docId?: number; jobId?: string; uploadPct: number; startedAt: number; progress?: ExtractProgress }
   | { stage: 'error'; docId?: number; error: ApiError }
   | { stage: 'done'; docId: number }
 
@@ -71,7 +74,60 @@ export default function App() {
   const [listError, setListError] = useState<string | null>(null)
   const [listNote, setListNote] = useState<string | null>(null)
   const [deletingKey, setDeletingKey] = useState<string | null>(null)       // 목록에서 삭제 중인 행 key
+  // 요약 작업 실시간 구독 (WCS 대기열·이어보기). WS 끊김 시 run/openSaved 의 폴백 폴링이 이어받는다
+  const { jobs: liveJobs, totalActive, connected: jobsConnected } = useJobs()
+  const shownTotal = totalActive
+  const liveByDoc = jobsByDoc(liveJobs)
   const clearBlockLink = () => { setBlockNavigation(null); setHoveredBlock(null) }
+
+  /** 진행중 작업을 화면에 이어붙인다 (목록·알약에서 선택 시). 완료되면 결과 로드 (WS 대기) */
+  const followJob = async (j0: JobInfo) => {
+    const request = ++savedRequest.current   // 이전 이어보기·실행의 늦은 응답을 무효화
+    setSummaryMode(j0.mode)                  // 따라간 작업의 방식으로 맞춘다 (진행 표시·결과 일관)
+    setTab('upload')
+    clearBlockLink()
+    setModeLoading(false)
+    setFileError(null)
+    setResult(null)
+    setResultTab('summary')
+    // 미리보기를 먼저 비운다 (이전 문서 잔상이 남지 않게). 원본은 요약과 병렬로 불러온다
+    setPreviewRequest({ status: 'loading' })
+    setFile(null)
+    setConverted(null)
+    setJob({ stage: 'summarizing', docId: j0.document_id, jobId: j0.job_id, uploadPct: 100, startedAt: Date.now() })
+    const office = isHwp({ name: j0.file_name }) || isOffice({ name: j0.file_name })
+    void api.original(j0.document_id, office ? pdfName(j0.file_name) : j0.file_name).then(
+      (original) => {
+        if (request !== savedRequest.current) return
+        if (office) setConverted(original)
+        setFile(original)
+        setPreviewRequest({ status: 'idle' })
+      },
+      (e) => {
+        if (request !== savedRequest.current) return
+        const error = toApiError(e)
+        setPreviewRequest({ status: 'error', message: error.code === 'HTTP_404' || error.code === 'NOT_FOUND'
+          ? '원본 파일을 찾을 수 없습니다' : '원본 파일을 불러오지 못했습니다. 잠시 후 다시 열어 주세요.' })
+      })
+    try {
+      const j = j0.status === 'done' || j0.status === 'failed' ? j0 : await waitForJob(j0.job_id, (timeoutS * 10 + 60) * 1000)
+      if (request !== savedRequest.current) return
+      if (j.status === 'failed' || !j.result) {
+        const err = j.error
+        throw toApiError({ response: { data: { error: err ?? undefined }, status: 502 } }, 'MSG-04')
+      }
+      const detail = await api.detail(j.document_id, (j.mode ?? summaryMode) as SummaryMode)
+      if (request !== savedRequest.current) return
+      setResult(detail)
+      setResultTab('summary')
+      setJob({ stage: 'done', docId: j.document_id })
+      setToast(MSG['MSG-08'])
+      setTimeout(() => setToast(null), 2500)
+    } catch (e) {
+      if (request !== savedRequest.current) return
+      setJob({ stage: 'error', docId: j0.document_id, error: toApiError(e, 'MSG-04') })
+    }
+  }
   const [previewW, setPreviewW] = useState(savedPreviewWidth)
   const [maxPreviewW, setMaxPreviewW] = useState(900)
   const [workspaceW, setWorkspaceW] = useState(0)
@@ -154,13 +210,35 @@ export default function App() {
   const run = async (summaryOnly: boolean) => {
     if (job.stage === 'loading') return
     let docId = summaryOnly ? job.docId : undefined
+    // 같은 파일이 이미 서버에서 돌고 있으면 중복 시작하지 않고 그쪽으로 붙는다 (1시간 이내 것만)
+    if (!summaryOnly && file) {
+      const dupe = liveJobs.find((j) => isPillJob(j) && j.file_name === file.name
+        && Date.now() / 1000 - j.created_at < 3600)
+      if (dupe) {
+        setToast(MSG['MSG-09'])
+        setTimeout(() => setToast(null), 2500)
+        openJob(dupe)
+        return
+      }
+    }
+    if (summaryOnly && docId != null) {
+      const live = findActiveJob(liveJobs, docId, summaryMode)
+      if (live) {
+        setToast(MSG['MSG-09'])
+        setTimeout(() => setToast(null), 2500)
+        void followJob(live)
+        return
+      }
+    }
     const startedAt = Date.now()
+    const request = ++savedRequest.current   // 다른 문서로 이동하면 이 실행의 늦은 응답을 버린다
     clearBlockLink()                                       // 같은 문서를 다시 요약해도 예전 블록 강조·이동이 남지 않게
     try {
       if (docId === undefined) {
         if (!file) return
+        const srcFile = file   // 화면 파일이 바뀌어도 이 실행은 처음 고른 파일로 간다
         setJob({ stage: 'uploading', uploadPct: 0, startedAt })
-        const up = await api.upload(file, {
+        const up = await api.upload(srcFile, {
           timeoutMs: (timeoutS * Math.max(1, preview.pages) + 60) * 1000,
           onProgress: (pct) => setJob((j) => (j.stage === 'uploading' ? { ...j, uploadPct: pct } : j)),
           onUploaded: () => setJob((j) => (j.stage === 'uploading' ? { ...j, stage: 'extracting' } : j)),
@@ -168,14 +246,28 @@ export default function App() {
             ? { ...j, stage: 'extracting', progress: p } : j)),
         })
         docId = up.document_id
-        if (isHwp(file) || isOffice(file)) {                 // 변환 PDF 로 미리보기 교체 (실패해도 요약은 계속)
-          api.original(up.document_id, pdfName(file.name)).then(setConverted).catch(() => undefined)
+        if (isHwp(srcFile) || isOffice(srcFile)) {           // 변환 PDF 로 미리보기 교체 (실패해도 요약은 계속)
+          const reqSnap = request
+          api.original(up.document_id, pdfName(srcFile.name)).then(
+            (original) => {
+              // 늦게 도착한 예전 문서의 변환본이 지금 화면을 덮지 않게 (다른 파일 열기·새 실행은 request 를 올린다)
+              if (reqSnap !== savedRequest.current) return
+              setConverted(original)
+            },
+            () => undefined)
         }
       }
       const id = docId
-      setJob({ stage: 'summarizing', docId: id, uploadPct: 100, startedAt })
-      // 구간별은 구간마다 LLM 을 한 번 더 부르므로 (최대 8구간 + 전체) 제한 시간을 늘린다
-      await api.summarize(id, { mode: summaryMode, timeoutMs: (timeoutS * (summaryMode === 'sections' ? 10 : 3) + 60) * 1000 })
+      // 작업 큐에 등록 후 완료까지 대기 (WS 실시간). 동시 요청은 서버에서 순차 처리.
+      const created = await api.createJob(id, { mode: summaryMode })
+      // 이미 다른 화면으로 이동했으면 UI 를 덮지 않는다 (작업은 서버에서 계속 돌고, 알약·완료 토스트로만 알림)
+      if (request !== savedRequest.current) return
+      setJob({ stage: 'summarizing', docId: id, jobId: created.job_id, uploadPct: 100, startedAt })
+      const finished = await waitForJob(created.job_id, (timeoutS * (summaryMode === 'sections' ? 10 : 3) + 60) * 1000)
+      if (request !== savedRequest.current) return
+      if (finished.status === 'failed' || !finished.result) {
+        throw toApiError({ response: { data: { error: finished.error ?? undefined }, status: 502 } }, 'MSG-04')
+      }
       const detail = await api.detail(id, summaryMode)
       setResult(detail)
       setResultTab('summary')
@@ -183,6 +275,7 @@ export default function App() {
       setToast(MSG['MSG-08'])
       setTimeout(() => setToast(null), 2500)
     } catch (e) {
+      if (request !== savedRequest.current) return
       setJob({ stage: 'error', docId, error: toApiError(e, docId === undefined ? 'MSG-03' : 'MSG-04') })
     }
   }
@@ -201,10 +294,24 @@ export default function App() {
     setFile(null); setConverted(null); setFileError(null); setResult(null); setJob({ stage: 'idle' }); setResultTab('summary')
   }
 
-  /** 문서 목록에서 열기: 저장된 결과를 불러온다 (다시 요약하지 않음). mode: 목록 행의 요약 방식 (없으면 가장 최근 결과) */
+  /** 문서 목록에서 열기: 진행중 작업이면 그 UI를 이어보고, 아니면 저장된 결과를 불러온다. */
   const openSaved = async (id: number, name: string, mode?: SummaryMode | null) => {
+    // 같은 파일을 올리거나 추출하는 중이면 끊지 않고 요약하기 화면으로 (진행 표시·알약 유지)
+    if ((job.stage === 'uploading' || job.stage === 'extracting') && file && file.name === name) {
+      setTab('upload')
+      return
+    }
+    // 소켓에 잡힌 진행중 작업이 있으면 즉시 이어보기. 저장된 결과 행(mode 있음)을 눌렀는데
+    // 그 방식의 진행중 작업이 없으면 저장된 결과를 보여준다 (다른 방식 진행중으로 납치 금지)
+    const live = findActiveJob(liveJobs, id, mode)
+    if (live && (mode == null || live.mode === mode)) { void followJob(live); return }
     const request = ++savedRequest.current
     setModeLoading(false)
+    // 소켓에 아직 안 뜬 경합 대비: 서버에 한 번 확인
+    try {
+      const active = await api.activeJob(id)
+      if (active && request === savedRequest.current) { void followJob(active); return }
+    } catch { /* 조회 실패는 저장 결과 경로로 계속 */ }
     setJob({ stage: 'loading' })
     setFile(null)
     setConverted(null)
@@ -312,6 +419,116 @@ export default function App() {
   // 처리 중·불러오기·오류·저장 문서·결과가 있을 때만 보여준다.
   const showWorkspace = !!result || busy || job.stage === 'loading' || job.stage === 'error'
     || (job.stage === 'idle' && job.docId !== undefined)
+  // 내가 보지 않는 사이 끝난 작업: 토스트로 알린다 (목록 새로고침은 아래 스냅샷 감시기가 담당)
+  const [mountTime] = useState(() => Date.now() / 1000)
+  const seenFinished = useRef<Set<string>>(new Set())
+  useEffect(() => {
+    for (const j of liveJobs) {
+      if ((j.status === 'done' || j.status === 'failed') && !seenFinished.current.has(j.job_id)) {
+        seenFinished.current.add(j.job_id)
+        if (seenFinished.current.size > 200) seenFinished.current.clear()
+        if ((j.created_at ?? 0) < mountTime - 5) continue   // 이전 세션(새로고침 전) 작업은 알리지 않음
+        const viewing = (job.stage === 'done' && result?.document_id === j.document_id)
+          || (job.stage === 'error' && job.docId === j.document_id)
+        if (viewing) continue
+        if (j.status === 'done') {
+          setToast(`'${j.file_name}' 요약이 끝났습니다`)
+          setTimeout(() => setToast(null), 2500)
+        } else {
+          setToast(j.error?.message || MSG['MSG-04'])
+          setTimeout(() => setToast(null), 3000)
+        }
+      }
+    }
+  }, [liveJobs, job, result, tab, mountTime])
+  // 문서 목록 자동 새로고침: 새 작업·상태 변경·문서 연결이 보이면 목록을 다시 읽는다 (쿨다운 5초, 목록 탭에서만)
+  const jobsSig = useRef(new Map<string, string>())
+  const snapInit = useRef(false)
+  const listStale = useRef(false)
+  const lastListRefresh = useRef(0)
+  const prevTab = useRef(tab)
+  useEffect(() => {
+    const changed = jobsSnapshotDiff(jobsSig.current, liveJobs)
+    if (!snapInit.current) {   // 첫 스냅샷은 기록만 (목록 탭 자체 로딩과 중복 호출 방지)
+      snapInit.current = true
+      if (changed && tab !== 'list') listStale.current = true
+      return
+    }
+    if (changed && tab !== 'list') listStale.current = true
+    if (tab !== 'list' || listLoading) return
+    const due = changed || listStale.current
+    if (!due || Date.now() - lastListRefresh.current < 5000) return
+    listStale.current = false
+    lastListRefresh.current = Date.now()
+    void searchList(listMode, listQ, listPage)
+  }, [liveJobs, tab, listLoading, listMode, listQ, listPage, searchList])
+  // 목록 탭으로 들어오면 쌓인 변경을 쿨다운 없이 1회 즉시 반영
+  useEffect(() => {
+    const entered = prevTab.current !== 'list' && tab === 'list'
+    prevTab.current = tab
+    if (!entered || listStale.current === false || listLoading) return
+    listStale.current = false
+    lastListRefresh.current = Date.now()
+    void searchList(listMode, listQ, listPage)
+  }, [tab, listLoading, listMode, listQ, listPage, searchList])
+  // 따라가는 작업의 실시간 진행 (WS 받으면 즉시, 안 오면 2초 폴링이 메꿈)
+  const followedJob = job.stage === 'summarizing' && job.jobId
+    ? liveJobs.find((j) => j.job_id === job.jobId) : undefined
+  const followedProgress = followedJob?.progress
+  // 차례를 못 받은 요약 작업(queued/waiting)은 작업공간에 '대기 중…'으로 보여준다
+  const followedWaiting = job.stage === 'summarizing' && followedJob != null
+    && (followedJob.status === 'queued' || followedJob.status === 'waiting')
+  const followedQueueIdx = followedJob ? waitIndex(liveJobs, followedJob) : -1
+  const queueNote = followedQueueIdx > 0 ? ` (대기 ${followedQueueIdx + 1}번째)` : ''
+  const jobNote = job.stage === 'summarizing' && followedProgress
+    && typeof followedProgress.section === 'number' && typeof followedProgress.sections === 'number'
+    && followedProgress.sections > 0
+    ? ` (${followedProgress.section}/${followedProgress.sections}구간${followedProgress.title ? ` · ${followedProgress.title}` : ''})` : ''
+  // 알약은 서버 확정 작업만 (업로드·추출·대기·실행). 프론트에서 지어내지 않는다.
+  const liveActive = liveJobs.filter(isPillJob)
+  const pillJobs = liveActive.slice(0, 8)
+  /** 서버 업로드 작업 따라가기: 문서 연결될 때까지 서버 진행률을 보여주고, 열리면 연다.
+   *  이 탭에서 올린 게 아니라 파일이 없어도 된다 — 전부 WS·HTTP 확정값으로만 그린다. */
+  const followUploading = async (target: JobInfo) => {
+    const request = ++savedRequest.current
+    setTab('upload')
+    clearBlockLink()
+    setModeLoading(false)
+    setFileError(null)
+    setResult(null)
+    setResultTab('summary')
+    setPreviewRequest({ status: 'idle' })
+    setFile(null)
+    setConverted(null)
+    const t0 = Date.now()
+    setJob({ stage: 'extracting', uploadPct: 100, startedAt: t0 })
+    try {
+      const linked = await waitForJobLink(target.job_id, (timeoutS * 10 + 60) * 1000, (cur) => {
+        if (request !== savedRequest.current || !cur.progress) return
+        const p = cur.progress
+        setJob((jj) => (jj.stage === 'extracting'
+          ? { ...jj, progress: { page: p.page ?? 0, pages: p.pages ?? 0, step: p.step ?? 'extracting' } } : jj))
+      })
+      if (request !== savedRequest.current) return
+      if (linked.document_id == null) return
+      openSaved(linked.document_id, linked.file_name, null)
+    } catch (e) {
+      if (request !== savedRequest.current) return
+      setJob({ stage: 'error', error: toApiError(e, 'MSG-04') })
+    }
+  }
+  /** 알약에서 고른 그 작업을 그대로 따라간다 (같은 문서의 다른 방식과 섞지 않음).
+   *  문서 미연결(업로드·추출중)이면 서버 진행률을 따라가다 연결되면 그 문서를 연다. */
+  const openJob = (j: JobInfo | null) => {
+    if (!j) { setTab('upload'); return }
+    if (j.document_id == null) {
+      if (j.status === 'uploading' || j.status === 'extracting' || j.status === 'waiting') { void followUploading(j); return }
+      setTab('upload')
+      return
+    }
+    if (isFollowableJob(j)) { void followJob(j); return }
+    void openSaved(j.document_id, j.file_name, j.mode ?? null)
+  }
   const blockedReason = savedLoading || modeLoading ? '문서를 불러오는 중입니다' : busy ? '처리 중입니다'
     : job.stage === 'done' && !modeChanged ? "이미 이 방식으로 요약했습니다. 요약 방식을 바꾸거나 '새 문서 요약'으로 새로 시작하세요"
     : !file && docId === undefined ? '파일을 먼저 선택하세요' : shownFileError ? '선택한 파일을 사용할 수 없습니다' : null
@@ -319,6 +536,9 @@ export default function App() {
   return (
     <div className="app">
       <Header tab={tab} onTab={setTab} onHome={goHome} fakeMode={cfg?.ai.mode === 'fake'}
+        jobPill={pillJobs.length > 0
+          ? <JobPill jobs={pillJobs} totalActive={Math.max(shownTotal, pillJobs.length)} connected={jobsConnected} onOpen={openJob} />
+          : undefined}
         homeTitle={busy ? '처리 중에는 요약하기 화면으로 이동만 합니다' : '처음 화면으로'}
         center={tab === 'upload' && showWorkspace ? (
           <CompactBar
@@ -345,7 +565,8 @@ export default function App() {
         <DocumentList
           rows={listRows} mode={listMode} page={listPage} pages={listPages} total={listTotal}
           loading={listLoading} error={listError} note={listNote}
-          deletingKey={deletingKey} onRemove={removeListRow}
+          deletingKey={deletingKey} onRemove={removeListRow} jobsByDoc={liveByDoc}
+          activeJobs={liveJobs} onOpenJob={openJob}
           onOpen={openSaved} onPage={(p) => searchList(listMode, listQ, p)}
         />
       ) : (
@@ -383,7 +604,8 @@ export default function App() {
               )}
               {(job.stage === 'uploading' || job.stage === 'extracting' || job.stage === 'summarizing') && (
                 <Processing stage={job.stage} uploadPct={job.uploadPct} extractKind={extractKind} startedAt={job.startedAt}
-                  progress={job.progress} summaryMode={summaryMode} />
+                  progress={job.progress} summaryMode={summaryMode} jobNote={followedWaiting ? '' : jobNote}
+                  waitingNote={followedWaiting ? queueNote : undefined} />
               )}
               {job.stage === 'error' && <ErrorState error={job.error} onRetry={() => run(job.docId !== undefined)} />}
               {job.stage === 'done' && result && (

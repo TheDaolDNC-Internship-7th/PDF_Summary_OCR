@@ -23,8 +23,8 @@ button { font: inherit; }
 
 /* 헤더 */
 .header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 18px 0 14px; }
-.header h1 { flex: none; font-size: 20px; margin: 0; display: flex; align-items: center; gap: 10px; }
-.header .tabs { flex: none; }
+.header h1 { flex: 1; min-width: 0; font-size: 20px; margin: 0; display: flex; align-items: center; gap: 10px; }
+.header .tabs { flex: 1; min-width: 0; justify-content: flex-end; }
 .header-center { flex: 1; min-width: 0; display: flex; justify-content: center; align-items: center; }
 .header-center .search-island { width: 100%; max-width: 640px; margin: 0; }
 /* 알약이 헤더에 있을 때는 헤더·내용 간격을 좁힘 */
@@ -152,7 +152,8 @@ button { font: inherit; }
 @keyframes rise { from { opacity: 0; transform: translateY(16px); } to { opacity: 1; transform: none; } }
 @media (prefers-reduced-motion: reduce) {
   .upload-card, .dropzone, .dropzone-lead, .dropzone-title, .dropzone-hint, .dropzone-error, .recent, .upload-ready, .seg-thumb, .pager-thumb { transition: none; }
-  .preview-card, .result-card, .compact-wrap, .search-island, .list-card, .pager-island, .rows-in { animation: none; }
+  .preview-card, .result-card, .compact-wrap, .search-island, .list-card, .pager-island, .rows-in,
+  .job-pill, .job-drop, .job-drop-item, .job-dot { animation: none; }
 }
 /* 미리보기 카드 안쪽 위: 가로 썸네일 띠지, 아래: 큰 화면 */
 .preview { display: flex; flex-direction: column; gap: 10px; height: calc(100vh - 220px); min-height: 420px; }
@@ -345,6 +346,59 @@ mark.flash, .page-text.flash { box-shadow: 0 0 0 3px #ffb020 !important; border-
 .btn.danger:hover:not(:disabled) { background: #fdeceb; }
 .mode-tag { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 12px; background: #eef2f7; color: #374151; }
 .mode-tag.sections { background: var(--accent-weak); color: var(--accent); }
+.mode-tag.running { background: #fef3c7; color: #92400e; }
+.mode-cell .mode-tag + .mode-tag { margin-left: 6px; }
+/* 헤더 작업 알약: 요약하기 옆. 진행중 1건 표시 + 클릭 시 스크롤 목록 드롭다운 */
+.tabs { align-items: center; }
+.job-pill-slot { position: relative; flex: none; }
+.job-pill { display: flex; align-items: center; gap: 8px; max-width: 300px;
+  background: #fff; border: 1px solid var(--line); border-radius: 99px; padding: 6px 12px;
+  box-shadow: 0 1px 6px rgba(16, 24, 40, .10); cursor: pointer; font: inherit; font-size: 13px;
+  animation: pill-in .3s ease both; transition: border-color .15s ease; }
+.job-pill:hover { border-color: var(--accent); }
+/* .tabs button(탭 밑줄 스타일)이 알약까지 덮어 밑변이 파랗게 보이는 문제 방지 */
+.tabs .job-pill { border: 1px solid var(--line); background: #fff; padding: 6px 12px; border-bottom-color: var(--line); }
+.tabs .job-pill:hover { border-color: var(--accent); border-bottom-color: var(--accent); background: #fff; }
+.job-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: #1d4ed8; animation: job-pulse 1.4s ease-in-out infinite; }
+.job-dot.uploading { background: #d97706; }
+.job-dot.extracting { background: #1d4ed8; }
+.job-dot.waiting { background: #d97706; }
+.job-dot.queued { background: #d97706; animation: none; }
+.job-dot.done { background: #16a34a; animation: none; }
+.job-dot.failed { background: var(--danger); animation: none; }
+@keyframes job-pulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(29, 78, 216, .45); } 50% { box-shadow: 0 0 0 6px rgba(29, 78, 216, 0); } }
+/* 목록 작업중 행: 강조 배경 + 이름 앞 상태점(알약과 같은 아이콘) */
+.doc-table tr.active-job { background: #fffbeb; }
+.doc-table tr.active-job:hover { background: #fef3c7; cursor: pointer; }
+.job-pill-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.job-pill-count { flex: none; font-size: 11px; font-weight: 700; background: var(--accent-weak); color: var(--accent); border-radius: 99px; padding: 1px 7px; }
+.job-pill-queue { flex: none; font-size: 11px; font-weight: 700; background: #fef3c7; color: #92400e; border-radius: 99px; padding: 1px 7px; white-space: nowrap; }
+.job-drop { position: absolute; top: calc(100% + 8px); right: 0; width: 330px; max-width: 80vw; z-index: 50;
+  display: flex; flex-direction: column; overflow: hidden;
+  background: #fff; border: 1px solid var(--line); border-radius: 14px;
+  box-shadow: 0 12px 32px rgba(16, 24, 40, .18);
+  animation: drop-in .18s ease both; transform-origin: top center; }
+@keyframes drop-in { from { opacity: 0; transform: translateY(-6px) scale(.98); } to { opacity: 1; transform: none; } }
+.job-drop-head { display: flex; align-items: center; justify-content: space-between; padding: 10px 12px 6px; }
+.queue-dot.on { color: var(--accent); font-size: 12px; }
+.queue-dot.off { color: var(--muted); font-size: 12px; }
+.job-drop-list { overflow-y: auto; max-height: 320px; padding: 6px; display: flex; flex-direction: column; gap: 4px; }
+.job-drop-item { display: flex; align-items: center; gap: 8px; width: 100%;
+  border: 1px solid transparent; border-radius: 8px; padding: 7px 8px; background: #fff;
+  cursor: pointer; font: inherit; font-size: 13px; text-align: left;
+  animation: row-in .22s ease both; }
+.job-drop-item:hover { border-color: #d5dae1; background: #f5f7f9; }
+@keyframes row-in { from { opacity: 0; transform: translateX(8px); } to { opacity: 1; transform: none; } }
+.queue-status { flex: none; font-size: 12px; padding: 1px 8px; border-radius: 10px; background: #eef2f7; color: #374151; white-space: nowrap; }
+.queue-status.running { background: #dbeafe; color: #1d4ed8; }
+.queue-status.uploading { background: #fef3c7; color: #92400e; }
+.queue-status.waiting { background: #fef3c7; color: #92400e; }
+.queue-status.extracting { background: #dbeafe; color: #1d4ed8; }
+.queue-status.extracted { background: #eef2f7; color: #374151; }
+.queue-status.queued { background: #fef3c7; color: #92400e; }
+.queue-status.failed { background: #fdeceb; color: var(--danger); }
+.queue-status.done { background: #dcfce7; color: #166534; }
+.queue-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .saved-modes { margin-top: 2px; }
 .doc-table .name { font-weight: 500; }
 .empty-box { margin-top: 14px; padding: 26px; text-align: center; border: 1px dashed var(--line); border-radius: 8px; color: var(--muted); }

@@ -142,6 +142,29 @@ def test_summary_retries_when_json_broken(make_client, digital_pdf):
         assert c.post(f"/api/documents/{doc}/summary", json={}).status_code == 200
 
 
+class CtxOverflowAI(FakeAI):
+    """최종 요약이 ctx 를 넘으면 한 번 실패했다가, 잘린 재시도는 통과 (긴 문서 폴백)."""
+    def __init__(self):
+        self.final_calls = 0
+
+    def chat(self, llm, system, prompt, schema=None):
+        if schema is not None and "통합해" in prompt:
+            self.final_calls += 1
+            if self.final_calls == 1:
+                from app.errors import AIFailed
+                raise AIFailed("server error 400: request exceeds the available context size (8192 tokens)")
+        return super().chat(llm, system, prompt, schema)
+
+
+def test_summary_retries_truncated_on_context_overflow(make_client, digital_pdf):
+    ai = CtxOverflowAI()
+    with make_client(ai=ai) as c:
+        doc = upload(c, digital_pdf, "r.pdf").json()["document_id"]
+        r = c.post(f"/api/documents/{doc}/summary", json={})
+    assert r.status_code == 200, r.text
+    assert ai.final_calls == 2 and r.json()["summary"]["overview"]
+
+
 class FailingAI(FakeAI):
     def __init__(self, exc):
         self.exc = exc

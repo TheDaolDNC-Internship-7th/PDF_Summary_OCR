@@ -286,14 +286,22 @@ def _clean_section(d: dict) -> dict:
     return out
 
 
-def summarize_sections(sections: list[dict], llm: str, ai: AIService, cfg: dict) -> list[dict]:
+def summarize_sections(sections: list[dict], llm: str, ai: AIService, cfg: dict,
+                       on_progress=None) -> list[dict]:
     """구간마다 요약 → [{title, page_from, page_to, summary, key_points[str]}].
     한 구간이 chunk_chars 보다 길면 먼저 조각 메모를 만든 뒤 그 메모로 구간 요약."""
     sc = cfg.get("summary", {})
     chunk_chars = int(sc.get("chunk_chars", 6000))
     n_points = (sc.get("sections") or {}).get("key_points", "2~4")
     out = []
+    total = len(sections)
     for i, sec in enumerate(sections, 1):
+        if on_progress:
+            try:
+                on_progress({"stage": "summarizing", "section": i, "sections": total,
+                             "title": sec.get("heading") or sec.get("title") or ""})
+            except Exception:
+                pass
         where = _where(sec["page_from"], sec["page_to"])
         text = sec["text"]
         if len(text) > chunk_chars:
@@ -314,7 +322,7 @@ MODES = ("default", "sections")
 
 
 def summarize(pages: list[dict], llm: str, ai: AIService, cfg: dict,
-              mode: str = "default") -> tuple[dict, list[dict], str, float]:
+              mode: str = "default", on_progress=None) -> tuple[dict, list[dict], str, float]:
     """(summary{overview,key_points,conclusion,mode,sections}, keywords[{word,category,pages}], 모델명, 소요 초).
     mode="sections" 이면 구간별 요약도 만든다 (나눌 수 없으면 sections=[])."""
     sc = cfg.get("summary", {})
@@ -325,10 +333,15 @@ def summarize(pages: list[dict], llm: str, ai: AIService, cfg: dict,
     chunk_chars = int(sc.get("chunk_chars", 6000))
 
     sections: list[dict] = []
+    if on_progress:
+        try:
+            on_progress({"stage": "summarizing"})
+        except Exception:
+            pass
     if mode == "sections":
         ss = sc.get("sections") or {}
         parts = split_sections(_limit_pages(pages, max_chars), int(ss.get("min_chars", 1500)), int(ss.get("max_sections", 8)))
-        sections = summarize_sections(parts, llm, ai, cfg) if parts else []
+        sections = summarize_sections(parts, llm, ai, cfg, on_progress=on_progress) if parts else []
         log.info("구간 요약: %d개 %s", len(sections), [_where(s["page_from"], s["page_to"]) for s in sections])
 
     if sections:                                                  # 구간 요약을 합쳐 전체 요약
@@ -337,15 +350,29 @@ def summarize(pages: list[dict], llm: str, ai: AIService, cfg: dict,
             for s in sections)
     elif len(full) > chunk_chars:                                 # map → reduce (FR-06)
         notes = []
-        for where, text in split_chunks(pages, chunk_chars):
+        chunks = split_chunks(pages, chunk_chars)
+        for i, (where, text) in enumerate(chunks, 1):
+            if on_progress:
+                try:
+                    on_progress({"stage": "summarizing", "part": i, "parts": len(chunks)})
+                except Exception:
+                    pass
             out, _ = ai.chat(llm, SYSTEM, CHUNK_PROMPT.format(where=where, text=text))
             notes.append(f"({where})\n{out.strip()}")
         source = "다음은 긴 문서를 부분별로 정리한 메모이다.\n\n" + "\n\n".join(notes)
     else:
         source = full
 
-    prompt = FINAL_PROMPT.format(n_points=sc.get("key_points", "3~7"), n_kw=sc.get("keywords", "5~10"), text=source)
-    data, model = _json_chat(ai, llm, prompt, SCHEMA, _clean)
+    def final_req(text: str) -> str:
+        return FINAL_PROMPT.format(n_points=sc.get("key_points", "3~7"), n_kw=sc.get("keywords", "5~10"), text=text)
+    try:
+        data, model = _json_chat(ai, llm, final_req(source), SCHEMA, _clean)
+    except AIFailed as e:
+        # 긴 문서(HWP 변환본 등 토큰 밀도 높은 원문)는 합친 메모도 ctx 를 넘길 수 있다 — 자르고 한 번만 재시도
+        if not any(w in str(e).lower() for w in ("context", "exceed", "tokens")):
+            raise
+        log.warning("요약 컨텍스트 초과로 잘라서 재시도: %s", str(e)[:200])
+        data, model = _json_chat(ai, llm, final_req(source[:4000]), SCHEMA, _clean)
     data.update(mode=mode, sections=sections)
     keywords = [{**k, "pages": find_pages(k["word"], pages)} for k in data.pop("keywords")]
     return data, keywords, model, time.perf_counter() - t0

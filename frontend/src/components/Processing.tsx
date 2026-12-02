@@ -34,9 +34,15 @@ export function progressView(p: ExtractProgress, kind: ExtractKind = 'hwp'): { t
   return { text: `${step}… ${unit} ${p.page}/${p.pages}`, pct: Math.min(100, Math.round(((p.page - 1) / p.pages) * 100)) }
 }
 
-export function Processing({ stage, uploadPct, extractKind, startedAt, progress, summaryMode = 'default' }: {
+/** 차례를 못 받은 요약 작업의 대기 문구. waitingNote 가 null 이 아니면 대기중 표시 */
+export function summaryLabel(summaryMode: SummaryMode, jobNote: string, waitingNote: string | null): string {
+  if (waitingNote != null) return `대기 중…${waitingNote}`
+  return summaryMode === 'sections' ? `구간별로 요약 중…${jobNote}` : `요약 중…${jobNote}`
+}
+
+export function Processing({ stage, uploadPct, extractKind, startedAt, progress, summaryMode = 'default', jobNote = '', waitingNote }: {
   stage: Stage; uploadPct: number; extractKind: ExtractKind; startedAt: number; progress?: ExtractProgress
-  summaryMode?: SummaryMode
+  summaryMode?: SummaryMode; jobNote?: string; waitingNote?: string
 }) {
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
@@ -44,12 +50,14 @@ export function Processing({ stage, uploadPct, extractKind, startedAt, progress,
     return () => clearInterval(t)
   }, [])
   const live = progress && stage === 'extracting' ? progressView(progress, extractKind) : null
+  const waiting = waitingNote != null && stage === 'summarizing'
   const label = stage === 'uploading' ? `업로드 중… ${uploadPct}%`
     : stage === 'extracting' ? (live?.text ?? EXTRACT_LABEL[extractKind])
-    : summaryMode === 'sections' ? '구간별로 요약 중…' : '요약 중…'
+    : summaryLabel(summaryMode, jobNote, waiting ? waitingNote ?? '' : null)
   const idx = STEPS.findIndex((s) => s.key === stage)
-  const trail = STEPS.map((s, i) => (i < idx ? s.done : i === idx ? `${s.done.replace(' 완료', '')} 진행` : null))
-    .filter(Boolean).join(' · ')
+  const trail = waiting ? '앞 작업이 끝나는 대로 시작합니다'
+    : STEPS.map((s, i) => (i < idx ? s.done : i === idx ? `${s.done.replace(' 완료', '')} 진행` : null))
+      .filter(Boolean).join(' · ')
   const sec = Math.max(0, Math.floor((now - startedAt) / 1000))
   return (
     <div className="state-box" role="status" aria-live="polite">
@@ -72,8 +80,11 @@ export function Processing({ stage, uploadPct, extractKind, startedAt, progress,
       {stage === 'extracting' && (
         <div className="muted small">그래프·표 그림 속 글자도 함께 읽습니다. 그림이 많은 문서는 몇 분 더 걸릴 수 있습니다.</div>
       )}
-      {summaryMode === 'sections' && stage === 'summarizing' && (
+      {summaryMode === 'sections' && stage === 'summarizing' && !waiting && (
         <div className="muted small">내용 구간마다 요약한 뒤 전체 요약을 만듭니다. 기본 방식보다 시간이 더 걸립니다.</div>
+      )}
+      {waiting && (
+        <div className="muted small">다른 파일 작업이 끝나면 자동으로 시작합니다. 잠시만 기다려 주세요.</div>
       )}
       <div className="muted small">처리 중에는 파일·요약 방식 선택과 시작하기를 쓸 수 없습니다.</div>
     </div>

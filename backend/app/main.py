@@ -23,7 +23,7 @@ from psycopg_pool import PoolTimeout
 from . import config, db
 from .errors import AppError, DBError
 from .libre_office_install import ensure as ensure_office
-from .routers import documents, search
+from .routers import documents, jobs, search
 from .services import ai as ai_service
 from .services import hwp as hwp_service
 from .services import office as office_service
@@ -142,6 +142,7 @@ def create_app(cfg: dict | None = None, ai: ai_service.AIService | None = None) 
         return {"status": "ok"}
 
     app.include_router(documents.router)
+    app.include_router(jobs.router)
     app.include_router(search.router)
     return app
 

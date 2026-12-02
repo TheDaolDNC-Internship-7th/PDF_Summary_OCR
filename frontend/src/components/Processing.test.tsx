@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { progressView } from './Processing'
+import { progressView, summaryLabel } from './Processing'
 
 describe('progressView', () => {
   it('변환 단계는 파일 종류별 문구', () => {
@@ -10,5 +10,17 @@ describe('progressView', () => {
   it('쪽·그림 진행 표시', () => {
     expect(progressView({ page: 3, pages: 10, step: 'ocr' }, 'ocr').text).toBe('글자 인식(OCR) 중… 쪽 3/10')
     expect(progressView({ page: 2, pages: 5, step: 'figures' }, 'ocr').text).toBe('그림·표 읽는 중… 그림 2/5')
+  })
+})
+
+describe('summaryLabel', () => {
+  it('차례 전이면 대기 중…', () => {
+    expect(summaryLabel('sections', '', '')).toBe('대기 중…')
+    expect(summaryLabel('default', '', ' (대기 2번째)')).toBe('대기 중… (대기 2번째)')
+  })
+
+  it('차례면 요약 중…', () => {
+    expect(summaryLabel('sections', ' (2/8구간)', null)).toBe('구간별로 요약 중… (2/8구간)')
+    expect(summaryLabel('default', '', null)).toBe('요약 중…')
   })
 })
