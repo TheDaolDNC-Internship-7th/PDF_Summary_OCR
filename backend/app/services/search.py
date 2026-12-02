@@ -45,7 +45,12 @@ def index_document(doc_id: int, ai: AIService, cfg: dict) -> int:
         return 0
     vectors, model = [], ai.embed_model()
     for i in range(0, len(chunks), 16):
-        v, model = ai.embed([c["text"] for c in chunks[i:i + 16]])
+        batch = chunks[i:i + 16]
+        v, model = ai.embed([c["text"] for c in batch])
+        if len(v) != len(batch):
+            raise AIFailed(f"임베딩 응답 개수 {len(v)} ≠ 요청 문단 수 {len(batch)}")
+        if any(len(vector) != db.EMBED_DIM for vector in v):
+            raise AIFailed(f"임베딩 차원이 DB 컬럼 VECTOR({db.EMBED_DIM})과 다름")
         vectors += v
     dim = len(vectors[0]) if vectors else 0
     if dim != db.EMBED_DIM:
