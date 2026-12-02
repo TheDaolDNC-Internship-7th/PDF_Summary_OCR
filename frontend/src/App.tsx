@@ -19,7 +19,7 @@ import { UploadCard } from './components/UploadCard'
 import { blockId } from './lib/blocks'
 import { DEFAULT_EXTS, checkFile, isHwp, isOffice, pdfName } from './lib/files'
 import type { SearchMode } from './lib/seg'
-import { HWP_UNAVAILABLE, OFFICE_UNAVAILABLE, MSG, MODE_LABEL, deleteConfirm } from './messages'
+import { HWP_UNAVAILABLE, OFFICE_UNAVAILABLE, MSG, MODE_LABEL, deleteConfirm, similarCoverageNote } from './messages'
 import { shortTime } from './lib/format'
 
 // 미리보기 칸 폭 (Splitter) — 브라우저에 저장해 새로고침해도 유지
@@ -71,6 +71,7 @@ export default function App() {
   const [listError, setListError] = useState<string | null>(null)
   const [listNote, setListNote] = useState<string | null>(null)
   const [deletingKey, setDeletingKey] = useState<string | null>(null)       // 목록에서 삭제 중인 행 key
+  const [reindexingId, setReindexingId] = useState<number | null>(null)     // 목록에서 다시 색인 중인 문서 (v0.26)
   const clearBlockLink = () => { setBlockNavigation(null); setHoveredBlock(null) }
   const [previewW, setPreviewW] = useState(savedPreviewWidth)
   const [maxPreviewW, setMaxPreviewW] = useState(900)
@@ -115,7 +116,10 @@ export default function App() {
       } else {
         const r = await api.similar(query.trim())
         setListRows(r.items); setListTotal(r.items.length); setListPage(1)
-        if (!r.indexed_documents) setListNote('아직 유사 검색용 색인이 만들어진 문서가 없습니다. (요약을 마친 문서가 색인됩니다)')
+        // 요약된 문서 중 색인에서 빠진 게 있으면 알린다 (v0.26 — 예전엔 0건일 때만 안내해 일부 누락을 알 수 없었음)
+        const coverage = similarCoverageNote(r.summarized_documents ?? 0, r.indexed_documents, r.failed_documents ?? 0)
+        if (coverage) setListNote(coverage)
+        else if (!r.indexed_documents) setListNote('아직 유사 검색용 색인이 만들어진 문서가 없습니다. (요약을 마친 문서가 색인됩니다)')
       }
     } catch (e) {
       setListError(toApiError(e).message); setListRows([])
@@ -293,6 +297,21 @@ export default function App() {
     }
   }
 
+  /** 목록에서 다시 색인 (v0.26): 실패하면 이유를 안내 */
+  const reindexListRow = async (r: ListRow) => {
+    setReindexingId(r.document_id); setListError(null)
+    try {
+      const res = await api.reindex(r.document_id)
+      await searchList('keyword', listQ, listPage)
+      setListNote(res.failed.length ? `'${r.file_name}' 다시 색인 실패: ${res.failed[0].error}`
+        : `'${r.file_name}' 을(를) 다시 색인했습니다. 이제 유사 문서 검색에 나옵니다.`)
+    } catch (e) {
+      setListError(toApiError(e).message)
+    } finally {
+      setReindexingId(null)
+    }
+  }
+
   const previewFile = converted ?? file
   // PDF 는 미리보기에서 쪽수를 알 수 있으므로 상한을 넘으면 올리기 전에 알린다 (HWP 는 변환 후 서버가 알림)
   const maxPages = cfg?.max_pages ?? 300
@@ -346,6 +365,7 @@ export default function App() {
           rows={listRows} mode={listMode} page={listPage} pages={listPages} total={listTotal}
           loading={listLoading} error={listError} note={listNote}
           deletingKey={deletingKey} onRemove={removeListRow}
+          reindexingId={reindexingId} onReindex={reindexListRow}
           onOpen={openSaved} onPage={(p) => searchList(listMode, listQ, p)}
         />
       ) : (

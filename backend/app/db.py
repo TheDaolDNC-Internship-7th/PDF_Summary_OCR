@@ -202,7 +202,7 @@ def keywords_for_results(pairs: list[tuple[int, str]]) -> dict[tuple[int, str], 
 
 
 # ---------------------------------------------------------------- 목록·검색 (IF-03)
-def list_documents(q: str | None, page: int, size: int) -> tuple[list[dict], int]:
+def list_documents(q: str | None, page: int, size: int, embed_model: str = "") -> tuple[list[dict], int]:
     """목록 행 = 요약 결과(문서 × 방식). 요약 전 문서는 mode 가 None 인 행 하나.
     같은 업로드(문서)의 결과끼리 붙여 보여 준다: 문서의 가장 최근 활동 순 → 그 안에서 최근 결과 순.
     (같은 파일을 여러 번 올리면 문서가 따로라, 붙어 있지 않으면 어느 행이 같은 업로드인지 알 수 없음 — v0.22 사용자 보고)
@@ -219,10 +219,11 @@ def list_documents(q: str | None, page: int, size: int) -> tuple[list[dict], int
         rows = c.execute(
             f"SELECT d.*, s.mode AS summary_mode, s.created_at AS summarized_at,"
             f" (SELECT COUNT(*) FROM summaries x WHERE x.document_id = d.id) AS result_count,"
-            f" ARRAY(SELECT x.mode FROM summaries x WHERE x.document_id = d.id ORDER BY x.mode) AS doc_modes {base}"
+            f" ARRAY(SELECT x.mode FROM summaries x WHERE x.document_id = d.id ORDER BY x.mode) AS doc_modes,"
+            f" {_index_state_sql()} AS index_state {base}"
             " ORDER BY COALESCE((SELECT MAX(x.created_at) FROM summaries x WHERE x.document_id = d.id), d.created_at) DESC,"
             " d.id DESC, s.created_at DESC NULLS LAST, s.mode"
-            " LIMIT %s OFFSET %s", [*args, size, (page - 1) * size]).fetchall()
+            " LIMIT %s OFFSET %s", [embed_model, *args, size, (page - 1) * size]).fetchall()
     out = []
     for r in rows:
         r = _doc(r)
@@ -257,6 +258,33 @@ def documents_by_ids(ids: list[int]) -> dict[int, dict]:
     with _conn() as c:
         rows = c.execute("SELECT * FROM documents WHERE id = ANY(%s)", (ids,)).fetchall()
     return {r["id"]: _doc(r) for r in rows}
+
+
+# ---------------------------------------------------------------- 색인 상태 (v0.26)
+def set_index_status(doc_id: int, status: str, error: str | None = None) -> None:
+    with _conn() as c:
+        c.execute("UPDATE documents SET index_status = %s, index_error = %s, indexed_at = now() WHERE id = %s",
+                  (status, _cut(error, 300) if error else None, doc_id))
+
+
+def _index_state_sql() -> str:
+    """화면에 보일 색인 상태: ok(현재 모델 청크 있음) | failed | pending(색인 중) | missing(요약됐지만 색인 없음) | NULL(요약 전).
+    %s 자리 하나 = 현재 임베딩 모델 이름."""
+    return ("CASE WHEN EXISTS (SELECT 1 FROM chunks ch WHERE ch.document_id = d.id AND ch.model = %s) THEN 'ok'"
+            " WHEN d.index_status IN ('failed', 'pending') THEN d.index_status"
+            " WHEN EXISTS (SELECT 1 FROM summaries y WHERE y.document_id = d.id) THEN 'missing' END")
+
+
+def index_counts(model: str) -> dict:
+    """요약된 문서 수, 그중 현재 모델로 색인된 수·실패 수 (유사 검색 안내용)."""
+    with _conn() as c:
+        return c.execute(
+            "SELECT COUNT(*) AS summarized,"
+            " COUNT(*) FILTER (WHERE EXISTS (SELECT 1 FROM chunks ch WHERE ch.document_id = d.id AND ch.model = %s)) AS indexed,"
+            " COUNT(*) FILTER (WHERE d.index_status = 'failed' AND NOT EXISTS"
+            "   (SELECT 1 FROM chunks ch WHERE ch.document_id = d.id AND ch.model = %s)) AS failed"
+            " FROM documents d WHERE EXISTS (SELECT 1 FROM summaries s WHERE s.document_id = d.id)",
+            (model, model)).fetchone()
 
 
 # ---------------------------------------------------------------- 임베딩 (IF-06)
@@ -304,7 +332,8 @@ def nearest_documents(vector, model: str, top_k: int, exclude: int | None = None
 
 def documents_without_chunks(model: str) -> list[int]:
     with _conn() as c:
-        rows = c.execute("SELECT d.id FROM documents d WHERE NOT EXISTS "
-                         "(SELECT 1 FROM chunks ch WHERE ch.document_id = d.id AND ch.model = %s) ORDER BY d.id",
+        rows = c.execute("SELECT d.id FROM documents d WHERE NOT EXISTS "                 # 요약된 문서만 (v0.26)
+                         "(SELECT 1 FROM chunks ch WHERE ch.document_id = d.id AND ch.model = %s)"
+                         " AND EXISTS (SELECT 1 FROM summaries s WHERE s.document_id = d.id) ORDER BY d.id",
                          (model,)).fetchall()
     return [r["id"] for r in rows]

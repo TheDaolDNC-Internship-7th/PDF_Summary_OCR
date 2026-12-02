@@ -37,3 +37,18 @@ export function deleteConfirm(name: string, mode: keyof typeof MODE_LABEL | null
     ? `${head}\n이 업로드에 ${left.map((m) => `'${MODE_LABEL[m]}'`).join('·')} 결과가 남으므로 업로드한 파일과 원문은 그대로 둡니다.`
     : `${head}\n이 업로드의 마지막 요약 결과라서 업로드한 파일(변환 PDF 포함)과 추출한 원문도 함께 지워집니다. 되돌릴 수 없습니다.\n${others}`
 }
+
+/** 목록의 유사 검색 색인 표시 (v0.26) — ok·요약 전은 표시 없음 */
+export const INDEX_TAG = {
+  failed: { label: '유사 검색 제외', title: (err?: string | null) => `유사 문서 검색에서 빠져 있습니다 — ${err || '색인 실패'}. '다시 색인' 을 누르면 다시 시도합니다.` },
+  missing: { label: '색인 없음', title: () => "유사 문서 검색용 색인이 없습니다 (예전에 실패했거나 임베딩 모델이 바뀜). '다시 색인' 을 누르세요." },
+  pending: { label: '색인 중', title: () => '유사 문서 검색용 색인을 만드는 중입니다.' },
+} as const
+
+/** 유사 검색 결과 아래 안내: 요약된 문서 중 일부가 검색 대상에서 빠졌으면 알린다 */
+export function similarCoverageNote(summarized: number, indexed: number, failed: number): string | null {
+  if (summarized === 0 || indexed >= summarized) return null
+  const missing = summarized - indexed
+  const why = failed > 0 ? `색인 실패 ${failed}건${missing > failed ? `, 색인 없음·진행 중 ${missing - failed}건` : ''}` : `색인 없음·진행 중 ${missing}건`
+  return `요약된 문서 ${summarized}건 중 ${indexed}건만 유사 검색 대상입니다 (${why}). '키워드 검색' 목록에서 '다시 색인' 을 누르면 다시 시도합니다.`
+}

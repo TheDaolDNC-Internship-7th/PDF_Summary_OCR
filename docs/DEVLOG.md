@@ -4,7 +4,27 @@
 > 릴리스: **v1.0.0** = 커밋 `3977ab9` (v0.20) — 공식 첫 릴리스.
 > 프로그램 이름: 영어 **Dr.Doc**, 한국어 **똑똑** (2026-12-02 확정, 과제 문서상 이름 'PDF Brief AI 시스템').
 
-## v0.22 (예정) — 2026-12-02 · 요약 결과 방식별 보관·조회 + 결과별 삭제 (ARCHITECTURE D22)
+## v0.26 (예정) — 2026-12-02 · 유사 검색 색인 실패를 막고 화면에 드러내기 (ARCHITECTURE D23)
+- 문제 (분석: `report/2026-12-02-embedding-index-failure-analysis.md`): 800자 청크가 표·숫자 때문에 515~798토큰이 되어
+  임베딩 서버(llama-server 기본 한도 512토큰)가 거절 → 한 청크만 넘쳐도 문서 전체가 색인에서 빠지고, 경고 로그만 남아 화면에선 알 수 없음.
+  운영 DB 기준 요약된 37건 중 7건(19%)이 유사 검색에서 빠져 있었음
+- 원인 제거 (설정): `ai.embedding.args: ["-ub", "2048", "-b", "2048"]` — 임베딩 서버가 한 번에 받는 토큰 수를 2048 로.
+  bge-m3 는 8192토큰까지 받음. **실제 모델의 메모리·속도 확인은 사용자 측정**
+- 안전망 (`services/search.py`): 묶음(16개)이 실패하면 하나씩 다시, '입력이 너무 길다' 면 그 청크를 줄바꿈·띄어쓰기 경계에서 반으로 나눠 다시(재귀).
+  모델 없음·시간 초과는 나눠도 소용없으니 바로 실패. v0.25 응답 개수·차원 검증은 그대로(다시 보내지 않음)
+- 드러내기
+  - DB `documents.index_status`(pending|ok|failed)·`index_error`·`indexed_at` (schema.sql ALTER 자동 적용). 요약 후 색인 결과를 기록
+  - IF-03 행 `index_status` = ok | failed | pending | missing(요약됐지만 현재 모델 청크 없음 — 예전 실패·모델 변경) | null(요약 전), `index_error`
+  - IF-06 응답 `summarized_documents`·`failed_documents` → 화면 "요약된 문서 37건 중 30건만 유사 검색 대상입니다 (색인 실패 7건) …"
+  - 목록: 문서명 옆 '유사 검색 제외'(빨강, 이유 툴팁) · '색인 없음'(노랑) · '색인 중' + **다시 색인** 버튼
+  - `POST /api/search/reindex?document_id=` (문서 하나) / 생략 시 색인 없는 요약된 문서 모두 — **하나가 실패해도 다음 문서 계속**, 응답 `failed[{document_id, error}]`
+  - 기준 문서 유사 검색에서 색인이 실패하면 `INDEX_FAILED` "유사 검색용 색인을 만들지 못했습니다: …" (예전엔 MSG-04 '요약에 실패했습니다')
+- 확인: backend pytest 179 (+13 `test_index_status.py`), frontend 30 (+3) + tsc, 새 e2e `e2e/index-status.mjs`(API 모킹) PASS,
+  block-navigation PASS. 임베딩 서버 실행 명령에 `--embeddings -ub 2048 -b 2048` 이 붙는 것 확인(모델은 띄우지 않음)
+- 기존 실패 (이번 변경과 무관, v0.24 화면 변경 후 e2e 미갱신): smoke.mjs 5단계 'filechooser' 대기 초과, missing-file.mjs 단언 실패
+- 사용자 할 일: 백엔드 재시작(설정·스키마 반영) → 임베딩 메모리 확인 → 목록에서 '다시 색인' 또는 `POST /api/search/reindex` 로 빠진 7건 복구
+
+## v0.22 — 2026-12-02 · 요약 결과 방식별 보관·조회 + 결과별 삭제 (ARCHITECTURE D22)
 - 요청 1: 기본/구간별 중 한 가지만 저장되고, 방식을 바꿔 다시 요약하면 이전 결과가 덮어써짐 → 둘 다 남기고 조회
   - DB: `summaries` 기본키 `(document_id, mode)`, `keywords` 에 `mode` + 기본키 `(document_id, mode, idx)` (schema.sql).
     이전 DB 는 시작할 때 자동 변환 — 기존 키워드에 그 문서 요약의 방식을 붙여 결과를 잃지 않음 (두 번 실행해도 안전)

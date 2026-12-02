@@ -3,7 +3,7 @@ import axios, { AxiosError } from 'axios'
 import { newStreamState, pushText, type ExtractProgress } from '../lib/progress'
 import { MSG, type MsgId } from '../messages'
 import type {
-  ClientConfig, DeleteResponse, DocumentDetail, ListResponse, SimilarResponse, SummaryMode, SummaryResponse, UploadResponse,
+  ClientConfig, DeleteResponse, DocumentDetail, ListResponse, ReindexResponse, SimilarResponse, SummaryMode, SummaryResponse, UploadResponse,
 } from './types'
 
 export const http = axios.create({ baseURL: '/api' })
@@ -133,4 +133,8 @@ export const api = {
 
   /** IF-06 유사 문서 검색 */
   similar: (q: string) => call<SimilarResponse>(http.get('/search/similar', { params: { q } })),
+
+  /** 유사 검색 색인 다시 만들기 (v0.26). documentId 가 없으면 색인이 없는 요약된 문서 모두 — 실패한 문서는 failed 로 */
+  reindex: (documentId?: number) =>
+    call<ReindexResponse>(http.post('/search/reindex', null, { params: { document_id: documentId } }), 'MSG-05'),
 }

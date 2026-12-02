@@ -5,7 +5,7 @@ from fastapi import APIRouter, Query, Request
 
 from .. import config, db
 from ..errors import AppError
-from ..schemas import SimilarItem, SimilarResponse
+from ..schemas import ReindexResponse, SimilarItem, SimilarResponse
 from ..services import search
 
 router = APIRouter(prefix="/api/search", tags=["search"])
@@ -22,12 +22,12 @@ def similar(request: Request, q: str | None = None, document_id: int | None = No
     items = [SimilarItem(document_id=d, file_name=docs[d]["file_name"], created_at=docs[d]["created_at"],
                          keywords=kws.get(d, []), score=s)
              for d, s in ranked if d in docs]
-    return SimilarResponse(items=items, indexed_documents=indexed)
+    counts = db.index_counts(request.app.state.ai.embed_model())
+    return SimilarResponse(items=items, indexed_documents=indexed,
+                           summarized_documents=counts["summarized"], failed_documents=counts["failed"])
 
 
-@router.post("/reindex", summary="임베딩이 없는 문서를 색인 (모델을 바꿨거나 색인이 실패했을 때)")
-def reindex(request: Request):
-    ai, cfg = request.app.state.ai, config.get()
-    todo = db.documents_without_chunks(ai.embed_model())
-    done = sum(1 for d in todo if search.index_document(d, ai, cfg) >= 0)
-    return {"indexed": done, "model": ai.embed_model()}
+@router.post("/reindex", response_model=ReindexResponse,
+             summary="다시 색인 — document_id 가 있으면 그 문서만, 없으면 색인이 없는 요약된 문서 모두 (하나가 실패해도 계속)")
+def reindex(request: Request, document_id: int | None = None):
+    return search.reindex(request.app.state.ai, config.get(), document_id)
