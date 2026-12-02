@@ -42,10 +42,21 @@ def _store_upload(cfg: dict, data: bytes, name: str, kind: str, ex: extract.Extr
     up_dir = config.resolve(cfg.get("storage", {}).get("data_dir", "data")) / "uploads"
     up_dir.mkdir(parents=True, exist_ok=True)
     stored = up_dir / f"{uuid.uuid4().hex}{Path(name).suffix.lower()}"
-    stored.write_bytes(data)                                  # 원본은 항상 그대로 보관
-    if converted is not None:                                 # HWP·Office: 변환 PDF 를 <uuid>.pdf 로 함께 저장 (미리보기용)
-        extract.preview_path(stored, kind).write_bytes(converted)
-    doc_id = db.create_document(name, stored, len(data), kind, pages, ocr_model, round(took, 2))
+    paths = [stored]
+    if converted is not None:
+        paths.append(extract.preview_path(stored, kind))
+    try:
+        stored.write_bytes(data)                              # 원본은 항상 그대로 보관
+        if converted is not None:                            # HWP·Office 미리보기 PDF
+            paths[1].write_bytes(converted)
+        doc_id = db.create_document(name, stored, len(data), kind, pages, ocr_model, round(took, 2))
+    except Exception:
+        for path in paths:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                log.exception("failed to clean up upload file %s", path)
+        raise
     ocr_pages = [p["page_no"] for p in pages if p["source"] == "ocr" or p.get("ocr_regions")]
     log.info("upload document=%s file=%r pages=%d ocr_pages=%s image_ocr=%s extract=%.2fs",
              doc_id, name, len(pages), ocr_pages, image_ocr, took)
