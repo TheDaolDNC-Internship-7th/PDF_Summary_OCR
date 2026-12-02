@@ -1,4 +1,6 @@
 """서비스 함수 단위 테스트."""
+import pytest
+
 from app.services.extract import clean_ocr_text
 from app.services.search import chunk_pages
 from app.services.summarize import _clean, _parse, find_pages, split_chunks
@@ -111,3 +113,21 @@ def test_chunked_summary_respects_max_chars():
               "local", ai, {"summary": {"max_chars": 100, "chunk_chars": 40}})
     assert len(ai.prompts) == 4  # 조각 3개 + 최종 요약
     assert all("LIMIT_EXCEEDED" not in p and "EXCLUDED_PAGE" not in p for p in ai.prompts)
+
+
+@pytest.mark.parametrize("vectors", [[], [[0.0] * 1024], [[0.0] * 1024, [0.0]]])
+def test_index_rejects_incomplete_or_invalid_embeddings(monkeypatch, vectors):
+    from app.errors import AIFailed
+    from app.services import search
+    from app.services.ai import FakeAI
+
+    class BrokenAI(FakeAI):
+        def embed(self, texts):
+            return vectors, self.embed_model()
+
+    saved = []
+    monkeypatch.setattr(search.db, "get_pages", lambda _: [_p(1, "abcd")])
+    monkeypatch.setattr(search.db, "save_chunks", lambda *args: saved.append(args))
+    with pytest.raises(AIFailed):
+        search.index_document(1, BrokenAI(), {"search": {"chunk_chars": 2}})
+    assert saved == []
