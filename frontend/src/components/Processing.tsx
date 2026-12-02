@@ -2,6 +2,7 @@
 import { useEffect, useState } from 'react'
 import type { ApiError } from '../api/client'
 import type { SummaryMode } from '../api/types'
+import { partialSummary } from '../lib/draft'
 import type { ExtractProgress } from '../lib/progress'
 
 export type Stage = 'uploading' | 'extracting' | 'summarizing'
@@ -21,7 +22,9 @@ const EXTRACT_LABEL: Record<ExtractKind, string> = {
 /** 백엔드가 알려 주는 추출 진행 단계 (IF-01 ?stream=1) */
 const STEP_LABEL: Record<string, string> = {
   text: '텍스트 읽는 중', ocr: '글자 인식(OCR) 중', figures: '그림·표 읽는 중',
+  note: '긴 문서를 나눠 메모하는 중', section: '구간별로 요약 중', final: '최종 요약 작성 중',   // IF-02 ?stream=1
 }
+const STEP_UNIT: Record<string, string> = { figures: '그림', note: '조각', section: '구간' }
 const CONVERT_LABEL: Record<string, string> = {
   hwp: '한글(HWP) 문서 변환 중', office: 'Office 문서 변환 중',
 }
@@ -30,22 +33,23 @@ const CONVERT_LABEL: Record<string, string> = {
 export function progressView(p: ExtractProgress, kind: ExtractKind = 'hwp'): { text: string; pct: number | null } {
   const step = p.step === 'convert' ? (CONVERT_LABEL[kind] ?? '문서 변환 중') : (STEP_LABEL[p.step] ?? '처리 중')
   if (p.pages <= 0) return { text: `${step}…`, pct: null }
-  const unit = p.step === 'figures' ? '그림' : '쪽'
+  const unit = STEP_UNIT[p.step] ?? '쪽'
   return { text: `${step}… ${unit} ${p.page}/${p.pages}`, pct: Math.min(100, Math.round(((p.page - 1) / p.pages) * 100)) }
 }
 
-export function Processing({ stage, uploadPct, extractKind, startedAt, progress, summaryMode = 'default' }: {
+export function Processing({ stage, uploadPct, extractKind, startedAt, progress, draft, summaryMode = 'default' }: {
   stage: Stage; uploadPct: number; extractKind: ExtractKind; startedAt: number; progress?: ExtractProgress
-  summaryMode?: SummaryMode
+  draft?: string; summaryMode?: SummaryMode
 }) {
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 1000)   // 1초마다 경과 시간 갱신
     return () => clearInterval(t)
   }, [])
-  const live = progress && stage === 'extracting' ? progressView(progress, extractKind) : null
+  const live = progress && stage !== 'uploading' ? progressView(progress, extractKind) : null
   const label = stage === 'uploading' ? `업로드 중… ${uploadPct}%`
-    : stage === 'extracting' ? (live?.text ?? EXTRACT_LABEL[extractKind])
+    : live ? live.text
+    : stage === 'extracting' ? EXTRACT_LABEL[extractKind]
     : summaryMode === 'sections' ? '구간별로 요약 중…' : '요약 중…'
   const idx = STEPS.findIndex((s) => s.key === stage)
   const trail = STEPS.map((s, i) => (i < idx ? s.done : i === idx ? `${s.done.replace(' 완료', '')} 진행` : null))
@@ -59,6 +63,7 @@ export function Processing({ stage, uploadPct, extractKind, startedAt, progress,
         <div className="progress-track" aria-hidden="true"><div className="progress-fill" style={{ width: `${live.pct}%` }} /></div>
       )}
       <div className="muted">{trail}</div>
+      {stage === 'summarizing' && draft && <DraftView raw={draft} />}
       <div className="elapsed">경과 {sec >= 60 ? `${Math.floor(sec / 60)}분 ${sec % 60}초` : `${sec}초`}</div>
       {extractKind === 'ocr' && stage === 'extracting' && (
         <div className="muted small">스캔 문서는 글자 인식(OCR)에 페이지당 수십 초가 걸릴 수 있습니다.</div>
@@ -76,6 +81,20 @@ export function Processing({ stage, uploadPct, extractKind, startedAt, progress,
         <div className="muted small">내용 구간마다 요약한 뒤 전체 요약을 만듭니다. 기본 방식보다 시간이 더 걸립니다.</div>
       )}
       <div className="muted small">처리 중에는 파일·요약 방식 선택과 시작하기를 쓸 수 없습니다.</div>
+    </div>
+  )
+}
+
+/** 생성 중인 최종 요약 미리보기 — 완료되면 결과 화면(정리된 요약)으로 바뀐다 */
+function DraftView({ raw }: { raw: string }) {
+  const d = partialSummary(raw)
+  if (!d.overview && !d.points.length) return null
+  return (
+    <div className="draft-summary" aria-live="off">
+      {d.overview && <p>{d.overview}</p>}
+      {d.points.length > 0 && (
+        <ul>{d.points.map((p, i) => <li key={i}><b>{p.title}</b>{p.description && ` — ${p.description}`}</li>)}</ul>
+      )}
     </div>
   )
 }

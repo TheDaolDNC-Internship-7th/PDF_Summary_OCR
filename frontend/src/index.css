@@ -207,6 +207,10 @@ body.resizing { cursor: col-resize; user-select: none; }
 
 /* SCR-02 처리 중 / 오류 */
 .state-box { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 70px 20px; text-align: center; }
+.draft-summary { width: 100%; max-width: 640px; margin-top: 10px; padding: 14px 16px; text-align: left; line-height: 1.6;
+  border: 1px dashed var(--line); border-radius: var(--radius); opacity: .85; }
+.draft-summary p { margin: 0 0 8px; }
+.draft-summary ul { margin: 0; padding-left: 18px; }
 .state-box.error { border: 1px solid #f0c2be; background: #fff8f7; border-radius: 8px; margin-top: 14px; }
 .state-title { font-size: 16px; font-weight: 600; }
 .elapsed { font-variant-numeric: tabular-nums; }

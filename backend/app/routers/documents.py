@@ -64,20 +64,19 @@ def _store_upload(cfg: dict, data: bytes, name: str, kind: str, ex: extract.Extr
                           ocr_pages=ocr_pages, extract_s=round(took, 2))
 
 
-def _upload_events(ai, cfg: dict, data: bytes, name: str, kind: str, image_ocr):
+def _stream_events(what: str, work):
     """진행 NDJSON 줄 생성기: {"page", "pages", "step"} … 마지막 줄 {"done": true, "result" | "error"}.
-    추출은 별도 스레드에서 돌리고, 진행 알림을 큐로 받아 한 줄씩 내보낸다."""
+    work(on_progress) 는 별도 스레드에서 돌리고 (결과 모델을 돌려줌), 진행 알림을 큐로 받아 한 줄씩 내보낸다."""
     q: queue.Queue = queue.Queue()
 
     def worker():
         try:
-            ex = extract.extract(data, kind, ai, cfg, image_ocr=image_ocr, on_progress=q.put)
-            q.put({"done": True, "result": _store_upload(cfg, data, name, kind, ex, image_ocr).model_dump()})
+            q.put({"done": True, "result": work(q.put).model_dump()})
         except AppError as e:
-            log.warning("upload %r: %s %s (%s)", name, e.code, e.detail, e.msg_id)
+            log.warning("%s: %s %s (%s)", what, e.code, e.detail, e.msg_id)
             q.put({"done": True, "error": e.payload()["error"]})
         except Exception as e:                                # 처리 못 한 오류도 스트림 형식으로
-            log.exception("streamed upload failed")
+            log.exception("streamed %s failed", what)
             q.put({"done": True, "error": {"code": "INTERNAL", "msg_id": None,
                                            "message": "서버 내부 오류가 발생했습니다.", "detail": str(e)[:300]}})
 
@@ -98,22 +97,33 @@ def upload(request: Request, file: UploadFile = File(...),
     name = Path(file.filename or "upload").name
     kind = extract.validate(data, name, cfg)                  # 형식·크기 오류는 스트리밍 전에 일반 오류 응답으로
     if stream:
-        return StreamingResponse(_upload_events(_ai(request), cfg, data, name, kind, image_ocr),
-                                 media_type="application/x-ndjson")
+        ai = _ai(request)
+        work = lambda progress: _store_upload(cfg, data, name, kind, extract.extract(   # noqa: E731
+            data, kind, ai, cfg, image_ocr=image_ocr, on_progress=progress), image_ocr)
+        return StreamingResponse(_stream_events(f"upload {name!r}", work), media_type="application/x-ndjson")
     ex = extract.extract(data, kind, _ai(request), cfg, image_ocr=image_ocr)
     return _store_upload(cfg, data, name, kind, ex, image_ocr)
 
 
 # ------------------------------------------------------------------ IF-02
 @router.post("/{doc_id}/summary", response_model=SummaryResponse, summary="IF-02 키워드 분류 및 요약")
-def summarize_document(doc_id: int, request: Request, background: BackgroundTasks, body: SummaryRequest | None = None):
+def summarize_document(doc_id: int, request: Request, background: BackgroundTasks, body: SummaryRequest | None = None,
+                       stream: bool = Query(False, description="1 이면 진행 상황(조각 메모·구간·최종 요약)을 NDJSON 줄로 보내고 마지막 줄에 결과")):
     cfg = config.get()
     _doc_or_404(doc_id)
     body = body or SummaryRequest()
+    ai = _ai(request)
+    if stream:
+        work = lambda progress: _summarize(doc_id, ai, cfg, body, background, progress)   # noqa: E731
+        return StreamingResponse(_stream_events(f"summary {doc_id}", work), media_type="application/x-ndjson")
+    return _summarize(doc_id, ai, cfg, body, background)
+
+
+def _summarize(doc_id: int, ai, cfg: dict, body: SummaryRequest, background: BackgroundTasks,
+               on_progress=None) -> SummaryResponse:
     llm = normalize_llm(body.llm)
     pages = db.get_pages(doc_id)
-    ai = _ai(request)
-    summary, keywords, model, took = summarize.summarize(pages, llm, ai, cfg, mode=body.mode)
+    summary, keywords, model, took = summarize.summarize(pages, llm, ai, cfg, mode=body.mode, on_progress=on_progress)
     db.save_summary(doc_id, summary, keywords, llm, model, round(took, 2))
     background.add_task(search.index_safely, doc_id, ai, cfg)          # 유사 문서 검색용 색인 (응답 후)
     log.info("summary document=%s llm=%s mode=%s sections=%d model=%s keywords=%d elapsed=%.2fs",

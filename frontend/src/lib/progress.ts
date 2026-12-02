@@ -3,6 +3,7 @@ export interface ExtractProgress {
   page: number
   pages: number
   step: string
+  delta?: string   // IF-02 최종 요약 단계: 생성 중인 JSON 조각
 }
 
 export interface StreamFinal {

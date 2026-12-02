@@ -38,7 +38,7 @@ function savedPreviewWidth(): number | null {
 type Job =
   | { stage: 'idle'; docId?: number }                                     // docId: 목록에서 연 '요약 전' 문서
   | { stage: 'loading' }                                                 // 저장 문서 상세 조회 중에는 이전 문서 ID를 보유하지 않음
-  | { stage: Stage; docId?: number; uploadPct: number; startedAt: number; progress?: ExtractProgress }
+  | { stage: Stage; docId?: number; uploadPct: number; startedAt: number; progress?: ExtractProgress; draft?: string }
   | { stage: 'error'; docId?: number; error: ApiError }
   | { stage: 'done'; docId: number }
 
@@ -179,7 +179,11 @@ export default function App() {
       const id = docId
       setJob({ stage: 'summarizing', docId: id, uploadPct: 100, startedAt })
       // 구간별은 구간마다 LLM 을 한 번 더 부르므로 (최대 8구간 + 전체) 제한 시간을 늘린다
-      await api.summarize(id, { mode: summaryMode, timeoutMs: (timeoutS * (summaryMode === 'sections' ? 10 : 3) + 60) * 1000 })
+      await api.summarize(id, { mode: summaryMode, timeoutMs: (timeoutS * (summaryMode === 'sections' ? 10 : 3) + 60) * 1000,
+        // delta 는 생성 중인 최종 요약 조각 → 이어 붙임. 조각 없는 final 알림(시작·다시 시도)은 비움
+        onProgress: (p) => setJob((j) => (j.stage !== 'summarizing' ? j
+          : p.delta !== undefined ? { ...j, draft: (j.draft ?? '') + p.delta }
+          : { ...j, progress: p, draft: p.step === 'final' ? '' : j.draft })) })
       const detail = await api.detail(id, summaryMode)
       setResult(detail)
       setResultTab('summary')
@@ -403,7 +407,7 @@ export default function App() {
               )}
               {(job.stage === 'uploading' || job.stage === 'extracting' || job.stage === 'summarizing') && (
                 <Processing stage={job.stage} uploadPct={job.uploadPct} extractKind={extractKind} startedAt={job.startedAt}
-                  progress={job.progress} summaryMode={summaryMode} />
+                  progress={job.progress} draft={job.draft} summaryMode={summaryMode} />
               )}
               {job.stage === 'error' && <ErrorState error={job.error} onRetry={() => run(job.docId !== undefined)} />}
               {job.stage === 'done' && result && (

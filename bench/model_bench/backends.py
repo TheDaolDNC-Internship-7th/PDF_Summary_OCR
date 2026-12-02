@@ -257,18 +257,19 @@ class Client:
 
     # ---------------------------------------------------------------- generate
     def generate(self, prompt: str | None, images: list[bytes] | None = None,
-                 system: str | None = None, options: dict | None = None) -> GenResult:
+                 system: str | None = None, options: dict | None = None, on_text=None) -> GenResult:
+        """on_text: 생성되는 본문 조각을 받을 때마다 호출 (화면 스트리밍용)."""
         opts = {**self.spec.options, **(options or {})}
         load = self.start()
         if self.spec.backend == "ollama":
-            g = self._ollama_chat(prompt, images or [], system, opts)
+            g = self._ollama_chat(prompt, images or [], system, opts, on_text)
         else:
-            g = self._openai_chat(self.endpoint(), prompt, images or [], system, opts)
+            g = self._openai_chat(self.endpoint(), prompt, images or [], system, opts, on_text)
         if load is not None:
             g.load_s = load
         return g
 
-    def _ollama_chat(self, prompt, images, system, opts) -> GenResult:
+    def _ollama_chat(self, prompt, images, system, opts, on_text=None) -> GenResult:
         msgs = []
         if system:
             msgs.append({"role": "system", "content": system})
@@ -301,6 +302,8 @@ class Client:
                     if ttft is None:
                         ttft = time.perf_counter() - t0
                     parts.append(piece)
+                    if on_text:
+                        on_text(piece)
                 if chunk.get("done"):
                     final = chunk
         ns = 1e9
@@ -313,7 +316,7 @@ class Client:
             eval_s=final.get("eval_duration", 0) / ns if final.get("eval_duration") else None,
         )
 
-    def _openai_chat(self, base, prompt, images, system, opts) -> GenResult:
+    def _openai_chat(self, base, prompt, images, system, opts, on_text=None) -> GenResult:
         content: list[dict] = [
             {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{_b64(i)}"}} for i in images
         ]
@@ -355,6 +358,8 @@ class Client:
                         if ttft is None:
                             ttft = time.perf_counter() - t0
                         parts.append(piece)
+                        if on_text:
+                            on_text(piece)
                 usage = chunk.get("usage") or usage
                 timings = chunk.get("timings") or timings   # llama-server 전용
         return GenResult(

@@ -263,12 +263,16 @@ def _where(a: int, b: int) -> str:
     return f"p.{a}" if a == b else f"p.{a}~{b}"
 
 
-def _json_chat(ai: AIService, llm: str, prompt: str, schema: dict, clean) -> tuple[dict, str]:
-    """JSON 스키마로 요청하고, 깨지면 한 번 더 요청한다."""
+def _json_chat(ai: AIService, llm: str, prompt: str, schema: dict, clean, on_attempt=None,
+               on_text=None) -> tuple[dict, str]:
+    """JSON 스키마로 요청하고, 깨지면 한 번 더 요청한다. on_attempt: 시도마다 (화면의 생성 중 글을 비움)."""
     last_err, model = None, ""
+    stream = {"on_text": on_text} if on_text else {}
     for attempt in range(2):
+        if on_attempt:
+            on_attempt()
         raw, model = ai.chat(llm, SYSTEM, prompt if attempt == 0 else prompt + "\n\n반드시 JSON 객체 하나만 출력하라.",
-                             schema=schema)
+                             schema=schema, **stream)
         try:
             return clean(_parse(raw)), model
         except (ValueError, json.JSONDecodeError, AttributeError) as e:
@@ -286,7 +290,7 @@ def _clean_section(d: dict) -> dict:
     return out
 
 
-def summarize_sections(sections: list[dict], llm: str, ai: AIService, cfg: dict) -> list[dict]:
+def summarize_sections(sections: list[dict], llm: str, ai: AIService, cfg: dict, on_progress=None) -> list[dict]:
     """구간마다 요약 → [{title, page_from, page_to, summary, key_points[str]}].
     한 구간이 chunk_chars 보다 길면 먼저 조각 메모를 만든 뒤 그 메모로 구간 요약."""
     sc = cfg.get("summary", {})
@@ -294,6 +298,8 @@ def summarize_sections(sections: list[dict], llm: str, ai: AIService, cfg: dict)
     n_points = (sc.get("sections") or {}).get("key_points", "2~4")
     out = []
     for i, sec in enumerate(sections, 1):
+        if on_progress:
+            on_progress({"step": "section", "page": i, "pages": len(sections)})
         where = _where(sec["page_from"], sec["page_to"])
         text = sec["text"]
         if len(text) > chunk_chars:
@@ -314,9 +320,12 @@ MODES = ("default", "sections")
 
 
 def summarize(pages: list[dict], llm: str, ai: AIService, cfg: dict,
-              mode: str = "default") -> tuple[dict, list[dict], str, float]:
+              mode: str = "default", on_progress=None) -> tuple[dict, list[dict], str, float]:
     """(summary{overview,key_points,conclusion,mode,sections}, keywords[{word,category,pages}], 모델명, 소요 초).
-    mode="sections" 이면 구간별 요약도 만든다 (나눌 수 없으면 sections=[])."""
+    mode="sections" 이면 구간별 요약도 만든다 (나눌 수 없으면 sections=[]).
+    on_progress: 단계 알림 {"step": "note"|"section"|"final", "page": i, "pages": n} (final 은 0/0).
+    최종 요약 단계에서는 생성 중인 JSON 조각도 {"step": "final", ..., "delta": 조각} 으로 알린다."""
+    progress = on_progress or (lambda ev: None)
     sc = cfg.get("summary", {})
     t0 = time.perf_counter()
     max_chars = int(sc.get("max_chars", 60000))
@@ -329,7 +338,7 @@ def summarize(pages: list[dict], llm: str, ai: AIService, cfg: dict,
     if mode == "sections":
         ss = sc.get("sections") or {}
         parts = split_sections(limited_pages, int(ss.get("min_chars", 1500)), int(ss.get("max_sections", 8)))
-        sections = summarize_sections(parts, llm, ai, cfg) if parts else []
+        sections = summarize_sections(parts, llm, ai, cfg, progress) if parts else []
         log.info("구간 요약: %d개 %s", len(sections), [_where(s["page_from"], s["page_to"]) for s in sections])
 
     if sections:                                                  # 구간 요약을 합쳐 전체 요약
@@ -338,7 +347,9 @@ def summarize(pages: list[dict], llm: str, ai: AIService, cfg: dict,
             for s in sections)
     elif len(full) > chunk_chars:                                 # map → reduce (FR-06)
         notes = []
-        for where, text in split_chunks(limited_pages, chunk_chars):
+        chunks = split_chunks(limited_pages, chunk_chars)
+        for i, (where, text) in enumerate(chunks, 1):
+            progress({"step": "note", "page": i, "pages": len(chunks)})
             out, _ = ai.chat(llm, SYSTEM, CHUNK_PROMPT.format(where=where, text=text))
             notes.append(f"({where})\n{out.strip()}")
         source = "다음은 긴 문서를 부분별로 정리한 메모이다.\n\n" + "\n\n".join(notes)
@@ -346,7 +357,10 @@ def summarize(pages: list[dict], llm: str, ai: AIService, cfg: dict,
         source = full
 
     prompt = FINAL_PROMPT.format(n_points=sc.get("key_points", "3~7"), n_kw=sc.get("keywords", "5~10"), text=source)
-    data, model = _json_chat(ai, llm, prompt, SCHEMA, _clean)
+    # 다시 시도하면 조각 없는 final 알림으로 화면의 생성 중 글을 비운다
+    delta = (lambda piece: progress({"step": "final", "page": 0, "pages": 0, "delta": piece})) if on_progress else None
+    data, model = _json_chat(ai, llm, prompt, SCHEMA, _clean,
+                             on_attempt=lambda: progress({"step": "final", "page": 0, "pages": 0}), on_text=delta)
     data.update(mode=mode, sections=sections)
     keywords = [{**k, "pages": find_pages(k["word"], pages)} for k in data.pop("keywords")]
     return data, keywords, model, time.perf_counter() - t0
