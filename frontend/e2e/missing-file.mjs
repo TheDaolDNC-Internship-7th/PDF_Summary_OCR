@@ -33,7 +33,7 @@ try {
   await page.getByRole('button', { name: '문서 목록' }).click()
   await page.getByText('next.pdf', { exact: true }).click()
   await page.getByRole('status').filter({ hasText: '문서 불러오는 중' }).waitFor()
-  assert.equal(await page.getByRole('button', { name: '요약하기', exact: true }).last().isDisabled(), true)
+  assert.equal(await page.getByRole('button', { name: '시작하기', exact: true }).count(), 0)
   assert.deepEqual(summaryRequests, [])
   // 로딩 도중 홈으로 돌아가면 늦게 도착한 상세 응답도 무시한다.
   await page.getByRole('button', { name: 'Dr.Doc 똑똑' }).click()

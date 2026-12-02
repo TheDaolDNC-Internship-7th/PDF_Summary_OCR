@@ -168,7 +168,7 @@ export function PdfPreview({ request, file, onInfo, overlayPages, onBlockHover, 
         <div>
           <div className="hwp-icon">{office ? 'Office' : 'HWP'}</div>
           <div>{office ? 'Office 문서는 바로 미리볼 수 없습니다.' : '한글 문서는 바로 미리볼 수 없습니다.'}</div>
-          <div className="muted small">요약하기를 누르면 PDF 로 변환한 화면이 여기에 나옵니다.</div>
+          <div className="muted small">시작하기를 누르면 PDF 로 변환한 화면이 여기에 나옵니다.</div>
         </div>
       </div>
     )

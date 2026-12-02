@@ -42,7 +42,9 @@ try {
   await page.goto(BASE)
   await page.getByRole('button', { name: 'Dr.Doc 똑똑' }).waitFor()
   await shot(page, '01-initial')
-  check('SCR-01 초기: 요약하기 비활성', await page.getByRole('button', { name: '요약하기' }).last().isDisabled())
+  check('SCR-01 진입: 큰 놓기 영역 + 시작 버튼 없음',
+    await page.getByText('클릭 & 드래그 드랍 하여 시작하기').isVisible()
+    && (await page.getByRole('button', { name: '시작하기', exact: true }).count()) === 0)
 
   // MSG-01: 허용되지 않은 형식
   const input = page.locator('input[type=file]')
@@ -55,8 +57,48 @@ try {
   check('Office 변환기 없음 안내', officeOk || await page.getByText('Office 변환기(LibreOffice)가 설치되지 않아').isVisible(),
     officeOk ? '변환기 있음 — 건너뜀' : '')
 
-  // 정상 PDF 선택 → 미리보기
-  await input.setInputFiles(path.join(SAMPLES, 'ko_report.pdf'))
+  // 정상 PDF 선택 → 파일 행·토글·시작하기 (미리보기·결과는 시작 전까지 숨김)
+  const [chooser] = await Promise.all([
+    page.waitForEvent('filechooser'),
+    page.getByText('클릭 & 드래그 드랍 하여 시작하기').click(),
+  ])
+  await chooser.setFiles(path.join(SAMPLES, 'ko_report.pdf'))
+  check('파일 첨부: 미리보기·결과 숨김', (await page.locator('.workspace').count()) === 0)
+  check('파일 첨부: 파일 행·토글·시작하기',
+    (await page.locator('.file-info .file-name').innerText()) === 'ko_report.pdf'
+    && (await page.locator('.seg label').count()) === 2
+    && await page.getByRole('button', { name: '시작하기', exact: true }).isEnabled())
+  await shot(page, '02-selected')
+
+  // v0.16: 요약 모델 선택(ChatGPT)·'그림 속 글자도 읽기' 선택은 화면에서 없앰 — 로컬 모델만, 그림 읽기는 서버 기본값(켬)
+  check('모델 선택(ChatGPT) 없음', (await page.getByLabel('ChatGPT').count()) === 0 && (await page.getByText('ChatGPT').count()) === 0)
+  check('그림 속 글자 읽기 체크박스 없음', (await page.getByLabel(/그림 속 글자도 읽기/).count()) === 0)
+  page.on('request', (req) => {
+    if (UPLOAD_URL.test(req.url()) && req.method() === 'POST' && imageOcrField === null) {
+      imageOcrField = (req.postData() ?? '').includes('name="image_ocr"')
+      streamUsed = req.url().includes('stream=1')
+    }
+  })
+
+  // 요약 실패 2회(첫 제출·새로고침 후 재제출) → 오류 → 다시 시도(요약만 재호출).
+  // 미리보기·스플리터·줌 검사는 처리 중에 수행한다 (시작해야 작업 영역이 나타남)
+  let summaryCalls = 0, uploadCalls = 0
+  await page.route(UPLOAD_URL, (r) => { if (r.request().method() === 'POST') uploadCalls++; r.continue() })
+  await page.route('**/api/documents/*/summary', async (route) => {
+    summaryCalls++
+    if (summaryCalls <= 2) {
+      await new Promise((res) => setTimeout(res, 1200))
+      return route.fulfill({ status: 502, contentType: 'application/json',
+        body: JSON.stringify({ error: { code: 'AI_FAILED', msg_id: 'MSG-04', message: 'x', detail: '테스트용 실패' } }) })
+    }
+    return route.continue()
+  })
+  await page.getByRole('button', { name: '시작하기', exact: true }).last().click()
+  await page.getByText(/요약 중|업로드 중|텍스트 추출 중|텍스트 읽는 중|글자 인식|그림·표 읽는 중/).first().waitFor()
+  await shot(page, '03-processing')
+  check('SCR-02 처리 중 입력 잠금', await page.getByRole('button', { name: '시작하기', exact: true }).isDisabled())
+  await page.locator('.preview-main .preview-big').waitFor({ timeout: 20000 })
+  await page.waitForRequest('**/api/documents/*/summary', { timeout: 120000 })
   await page.locator('.thumb').nth(1).waitFor({ timeout: 15000 })
   check('FR-02 미리보기 썸네일 2쪽', (await page.locator('.thumb').count()) === 2)
   await page.locator('.thumb').nth(1).click()
@@ -67,7 +109,6 @@ try {
   check('썸네일 띠지: 미리보기 카드 안 위쪽 가로 스트립', stripBox && mainBox
     && stripBox.y + stripBox.height <= mainBox.y + 2 && stripRow,
     `${Math.round(stripBox?.width ?? 0)}px`)
-  await shot(page, '02-selected')
 
   // 미리보기 크기 조절 (Splitter): 오른쪽으로 끌면 커지고, 더블클릭하면 기본 폭
   const card = page.locator('.preview-card')
@@ -84,8 +125,10 @@ try {
   check('띠지: 스플리터와 함께 넓어짐', s1 > w0 * 0.7, `띠지 ${Math.round(s1)}px`)
   await shot(page, '02b-splitter-wide')
   await page.reload()
+  await page.getByText('클릭 & 드래그 드랍 하여 시작하기').waitFor()
   await input.setInputFiles(path.join(SAMPLES, 'ko_report.pdf'))
-  await page.locator('.preview-main .preview-big').waitFor()
+  await page.getByRole('button', { name: '시작하기', exact: true }).last().click()
+  await page.locator('.preview-main .preview-big').waitFor({ timeout: 20000 })
   check('새로고침 후에도 폭 유지', Math.abs((await card.boundingBox()).width - w1) < 4)
   await page.locator('.splitter').dblclick()
   check('더블클릭 → 기본 폭(화면 폭의 30%)', Math.abs((await card.boundingBox()).width - w0) < 4, `${Math.round(w0)}px`)
@@ -110,38 +153,12 @@ try {
   await shot(page, '02c-zoom-modal')
   await page.keyboard.press('Escape')
   check('Esc → 팝업 닫힘', (await page.getByRole('dialog').count()) === 0)
-
-  // v0.16: 요약 모델 선택(ChatGPT)·'그림 속 글자도 읽기' 선택은 화면에서 없앰 — 로컬 모델만, 그림 읽기는 서버 기본값(켬)
-  check('모델 선택(ChatGPT) 없음', (await page.getByLabel('ChatGPT').count()) === 0 && (await page.getByText('ChatGPT').count()) === 0)
-  check('그림 속 글자 읽기 체크박스 없음', (await page.getByLabel(/그림 속 글자도 읽기/).count()) === 0)
-  page.on('request', (req) => {
-    if (UPLOAD_URL.test(req.url()) && req.method() === 'POST' && imageOcrField === null) {
-      imageOcrField = (req.postData() ?? '').includes('name="image_ocr"')
-      streamUsed = req.url().includes('stream=1')
-    }
-  })
-
-  // 요약 실패 1회 → 오류 → 다시 시도(요약만 재호출)
-  let summaryCalls = 0, uploadCalls = 0
-  await page.route(UPLOAD_URL, (r) => { if (r.request().method() === 'POST') uploadCalls++; r.continue() })
-  await page.route('**/api/documents/*/summary', async (route) => {
-    summaryCalls++
-    if (summaryCalls === 1) {
-      await new Promise((res) => setTimeout(res, 1200))
-      return route.fulfill({ status: 502, contentType: 'application/json',
-        body: JSON.stringify({ error: { code: 'AI_FAILED', msg_id: 'MSG-04', message: 'x', detail: '테스트용 실패' } }) })
-    }
-    return route.continue()
-  })
-  await page.getByRole('button', { name: '요약하기' }).last().click()
-  await page.getByText(/요약 중|업로드 중|텍스트 추출 중|텍스트 읽는 중|글자 인식|그림·표 읽는 중/).first().waitFor()
-  await shot(page, '03-processing')
-  check('SCR-02 처리 중 입력 잠금', await page.getByRole('button', { name: '파일 선택' }).isDisabled())
+  await page.getByText('요약에 실패했습니다').waitFor()
   await page.getByText('요약에 실패했습니다').waitFor()
   await shot(page, '04-error')
   check('MSG-04 + 다시 시도 버튼', await page.getByRole('button', { name: '다시 시도' }).isVisible())
-  // 실패 후 '요약하기'를 눌러도 업로드는 다시 하지 않는다 (모델을 바꿔 재시도하는 경우)
-  await page.getByRole('button', { name: '요약하기' }).last().click()
+  // 실패 후 '시작하기'를 눌러도 업로드는 다시 하지 않는다 (모델을 바꿔 재시도하는 경우)
+  await page.getByRole('button', { name: '시작하기', exact: true }).last().click()
   await page.getByText('개요', { exact: true }).waitFor()
   check('업로드에 image_ocr 를 보내지 않음 (서버 기본값 켬)', imageOcrField === false)
   check('업로드는 진행 스트리밍(?stream=1)', streamUsed)
@@ -262,7 +279,7 @@ try {
   await page.locator('.tabs').getByRole('button', { name: '문서 목록' }).click()
   await page.locator('.doc-table').waitFor()
   await page.getByRole('button', { name: 'Dr.Doc 똑똑' }).click()
-  check('제목 클릭 → 홈(요약하기 첫 화면)', await page.getByText('선택된 파일 없음').isVisible()
+  check('제목 클릭 → 홈(요약하기 첫 화면)', await page.getByText('클릭 & 드래그 드랍 하여 시작하기').isVisible()
     && (await page.locator('.tabs button.active').innerText()) === '요약하기')
 
   // 새 문서 요약 → 초기화 (저장된 결과를 다시 열어 확인)
@@ -270,7 +287,7 @@ try {
   await page.locator('.doc-table tbody tr').first().click()
   await page.getByText('개요', { exact: true }).waitFor()
   await page.getByRole('button', { name: '새 문서 요약' }).click()
-  check('새 문서 요약 → 초기 상태', await page.getByText('선택된 파일 없음').isVisible())
+  check('새 문서 요약 → 초기 상태', await page.getByText('클릭 & 드래그 드랍 하여 시작하기').isVisible())
 
   // 요약 방식 '구간별' (10쪽 문서): 요청에 mode 가 실리고, 구간별 요약이 쪽 범위와 함께 나온다
   let modeSent = null
@@ -280,7 +297,7 @@ try {
   })
   await page.locator('input[type=file]').setInputFiles(path.resolve(SAMPLES, '../samples_real/arch_10p.pdf'))
   await page.getByLabel('구간별', { exact: true }).check()
-  await page.getByRole('button', { name: '요약하기' }).last().click()
+  await page.getByRole('button', { name: '시작하기', exact: true }).last().click()
   await page.getByText('개요', { exact: true }).waitFor({ timeout: 60000 })
   check('구간별: 요청에 mode=sections', modeSent === 'sections', String(modeSent))
   const nSections = await page.locator('.section-no').count()
@@ -305,11 +322,11 @@ try {
   check('넓은 화면: 결과 영역이 오른쪽 끝까지', 2560 - (resBox.x + resBox.width) <= 30, `오른쪽 여백 ${Math.round(2560 - resBox.x - resBox.width)}px`)
   await shot(page, '13-wide')
   await page.setViewportSize({ width: 1400, height: 900 })
-  // 결과가 나온 뒤: 같은 방식이면 요약하기 비활성, 방식을 바꾸면 다시 활성 → 업로드 없이 요약만 다시
-  const submitBtn = page.getByRole('button', { name: '요약하기' }).last()
-  check('결과 후 같은 방식 → 요약하기 비활성', await submitBtn.isDisabled())
+  // 결과가 나온 뒤: 같은 방식이면 시작하기 비활성, 방식을 바꾸면 다시 활성 → 업로드 없이 요약만 다시
+  const submitBtn = page.getByRole('button', { name: '시작하기', exact: true }).last()
+  check('결과 후 같은 방식 → 시작하기 비활성', await submitBtn.isDisabled())
   await page.getByLabel('기본', { exact: true }).check()
-  check('결과 후 방식 변경 → 요약하기 활성', await submitBtn.isEnabled())
+  check('결과 후 방식 변경 → 시작하기 활성', await submitBtn.isEnabled())
   const uploadsBefore = uploadCalls
   const [req] = await Promise.all([page.waitForRequest('**/api/documents/*/summary'), submitBtn.click()])
   modeSent = req.postDataJSON()?.mode ?? null
@@ -318,7 +335,7 @@ try {
   check('방식 바꿔 다시 요약: mode=default, 업로드 없음, 구간 요약 사라짐',
     modeSent === 'default' && uploadCalls === uploadsBefore && (await page.getByText('구간별 요약').count()) === 0,
     `mode=${modeSent} upload ${uploadsBefore}→${uploadCalls}`)
-  check('다시 요약 후 요약하기 비활성', await submitBtn.isDisabled())
+  check('다시 요약 후 시작하기 비활성', await submitBtn.isDisabled())
 
   // v0.22 방식별 보관: 기본·구간별 결과가 둘 다 남고, 저장된 방식으로 바꾸면 다시 요약 없이 그 결과를 본다
   check('저장된 결과 안내: 기본·구간별', (await page.locator('.saved-modes').innerText()).includes('구간별'))
@@ -393,7 +410,7 @@ try {
     await page.locator('.thumb').last().scrollIntoViewIfNeeded()
     await page.locator('.thumb').last().locator('img').waitFor({ timeout: 10000 })
     check('긴 문서: 스크롤하면 마지막 썸네일도 그려짐', true)
-    await page.getByRole('button', { name: '요약하기' }).last().click()
+    await page.getByRole('button', { name: '시작하기', exact: true }).last().click()
     await page.getByText('개요', { exact: true }).waitFor({ timeout: 120000 })
     await page.locator('.result-tabs').getByRole('button', { name: '키워드' }).click()
     const lastLabel = await page.locator('.page-label').last().innerText()
@@ -405,7 +422,7 @@ try {
     await page.getByRole('button', { name: 'Dr.Doc 똑똑' }).click()
     await page.locator('input[type=file]').setInputFiles(process.env.HWP_SAMPLE)
     check('HWP 선택 → 변환 안내 미리보기', await page.getByText('한글 문서는 바로 미리볼 수 없습니다').isVisible())
-    await page.getByRole('button', { name: '요약하기' }).last().click()
+    await page.getByRole('button', { name: '시작하기', exact: true }).last().click()
     await page.getByText('개요', { exact: true }).waitFor()
     check('HWP 요약 → 문서 정보 "HWP 변환"', (await page.locator('.doc-info').innerText()).includes('HWP 변환'))
     await page.locator('.thumb').first().waitFor({ timeout: 15000 })

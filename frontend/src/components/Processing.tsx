@@ -75,7 +75,7 @@ export function Processing({ stage, uploadPct, extractKind, startedAt, progress,
       {summaryMode === 'sections' && stage === 'summarizing' && (
         <div className="muted small">내용 구간마다 요약한 뒤 전체 요약을 만듭니다. 기본 방식보다 시간이 더 걸립니다.</div>
       )}
-      <div className="muted small">처리 중에는 파일·모델 선택과 요약하기를 쓸 수 없습니다.</div>
+      <div className="muted small">처리 중에는 파일·요약 방식 선택과 시작하기를 쓸 수 없습니다.</div>
     </div>
   )
 }

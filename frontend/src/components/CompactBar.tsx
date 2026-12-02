@@ -1,0 +1,84 @@
+// 시작 후 헤더 중앙에 붙는 알약 바: 파일명 | 요약 방식 | 시작하기
+import { useRef, useState, type DragEvent } from 'react'
+import type { SummaryMode } from '../api/types'
+import { formatSize } from '../lib/files'
+import { SUMMARY_MODE_OPTIONS } from '../lib/seg'
+import { SegToggle } from './SegToggle'
+
+interface Props {
+  file: File | null
+  accept: string
+  busy: boolean
+  canSubmit: boolean
+  submitBlockedReason: string | null
+  summaryMode: SummaryMode
+  onSummaryMode: (m: SummaryMode) => void
+  onSubmit: () => void
+  onFile: (f: File) => void
+  loading?: boolean
+}
+
+export function CompactBar(p: Props) {
+  const input = useRef<HTMLInputElement>(null)
+  const [drag, setDrag] = useState(false)
+  const open = () => input.current?.click()
+  const onDrop = (e: DragEvent) => {
+    e.preventDefault()
+    setDrag(false)
+    if (p.busy) return
+    const f = e.dataTransfer.files?.[0]
+    if (f) p.onFile(f)
+  }
+  const changeTitle = p.busy ? '처리 중에는 바꿀 수 없습니다' : '다른 파일로 바꾸기'
+  return (
+    <div className="compact-wrap">
+      <div
+        className={`compact-pill${drag ? ' drag' : ''}`}
+        onDragOver={(e) => { e.preventDefault(); if (!p.busy) setDrag(true) }}
+        onDragLeave={() => setDrag(false)}
+        onDrop={onDrop}
+      >
+        {p.file ? (
+          <span className="compact-file" title={p.file.name}>
+            <span className="compact-name">{p.file.name}</span>
+            <span className="muted small">{formatSize(p.file.size)}</span>
+          </span>
+        ) : (
+          <span className="compact-file muted small">{p.loading ? '문서 불러오는 중…' : '파일을 먼저 선택하세요'}</span>
+        )}
+        <SegToggle options={SUMMARY_MODE_OPTIONS} value={p.summaryMode} disabled={p.busy} onChange={(v) => p.onSummaryMode(v as SummaryMode)} />
+        <button
+          type="button"
+          className="btn primary compact-start"
+          disabled={!p.canSubmit}
+          title={p.submitBlockedReason ?? undefined}
+          onClick={p.onSubmit}
+        >
+          시작하기
+        </button>
+      </div>
+      <button
+        type="button"
+        className="compact-change"
+        disabled={!p.file || p.busy}
+        onClick={open}
+        title={changeTitle}
+        aria-label={changeTitle}
+      >
+        <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+          <path d="M4 7a2 2 0 0 1 2-2h4l2 2h6a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"
+            fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" />
+          <path d="M9 14.5h6M12.5 12l2.5 2.5-2.5 2.5"
+            fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      </button>
+      <input
+        ref={input}
+        type="file"
+        hidden
+        accept={p.accept}
+        onChange={(e) => { const f = e.target.files?.[0]; if (f) p.onFile(f); e.target.value = '' }}
+      />
+    </div>
+  )
+}

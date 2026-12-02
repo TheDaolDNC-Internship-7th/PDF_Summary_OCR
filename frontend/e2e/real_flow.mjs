@@ -36,7 +36,7 @@ let code = 0
 try {
   await page.goto(BASE)
   await page.locator('input[type=file]').setInputFiles(FILE)
-  await page.getByRole('button', { name: '요약하기' }).last().click()
+  await page.getByRole('button', { name: '시작하기', exact: true }).last().click()
   // 단계 문구가 바뀔 때마다 경과 시간 기록
   let last = ''
   const stages = []

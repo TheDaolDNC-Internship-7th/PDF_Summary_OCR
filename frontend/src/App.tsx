@@ -4,7 +4,10 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { ApiError, api, toApiError } from './api/client'
 import type { ClientConfig, DocumentDetail, SummaryMode } from './api/types'
 import type { ExtractProgress } from './lib/progress'
+import { CompactBar } from './components/CompactBar'
 import { DocumentList } from './components/DocumentList'
+import { listRowKey, type ListRow } from './lib/list'
+import { SearchIsland } from './components/SearchIsland'
 import { Header, type Tab } from './components/Header'
 import { KeywordView } from './components/KeywordView'
 import { ModelPanel } from './components/ModelPanel'
@@ -15,7 +18,9 @@ import { SummaryView } from './components/SummaryView'
 import { UploadCard } from './components/UploadCard'
 import { blockId } from './lib/blocks'
 import { DEFAULT_EXTS, checkFile, isHwp, isOffice, pdfName } from './lib/files'
-import { HWP_UNAVAILABLE, OFFICE_UNAVAILABLE, MSG } from './messages'
+import type { SearchMode } from './lib/seg'
+import { HWP_UNAVAILABLE, OFFICE_UNAVAILABLE, MSG, MODE_LABEL, deleteConfirm } from './messages'
+import { shortTime } from './lib/format'
 
 // 미리보기 칸 폭 (Splitter) — 브라우저에 저장해 새로고침해도 유지
 const PREVIEW_DEFAULT = 380
@@ -55,6 +60,17 @@ export default function App() {
   const [hoveredBlock, setHoveredBlock] = useState<string | null>(null)
   const [blockNavigation, setBlockNavigation] = useState<{ id: string } | null>(null)
   const [toast, setToast] = useState<string | null>(null)
+  // SCR-05 문서 목록 검색 상태: 검색 아일랜드(헤더)와 목록 표가 공유
+  const [listQ, setListQ] = useState('')
+  const [listMode, setListMode] = useState<SearchMode>('keyword')
+  const [listRows, setListRows] = useState<ListRow[] | null>(null)
+  const [listPage, setListPage] = useState(1)
+  const [listTotal, setListTotal] = useState(0)
+  const [listSize, setListSize] = useState(10)
+  const [listLoading, setListLoading] = useState(false)
+  const [listError, setListError] = useState<string | null>(null)
+  const [listNote, setListNote] = useState<string | null>(null)
+  const [deletingKey, setDeletingKey] = useState<string | null>(null)       // 목록에서 삭제 중인 행 key
   const clearBlockLink = () => { setBlockNavigation(null); setHoveredBlock(null) }
   const [previewW, setPreviewW] = useState(savedPreviewWidth)
   const [maxPreviewW, setMaxPreviewW] = useState(900)
@@ -89,6 +105,29 @@ export default function App() {
   }, [])
   useEffect(loadConfig, [loadConfig])
 
+  // SCR-05 문서 목록 검색: 목록 탭에 처음 들어가면 최신순 10건
+  const searchList = useCallback(async (m: SearchMode, query: string, p: number) => {
+    setListLoading(true); setListError(null); setListNote(null)
+    try {
+      if (m === 'keyword') {
+        const r = await api.list(query.trim(), p)
+        setListRows(r.items); setListTotal(r.total); setListSize(r.page_size); setListPage(r.page)
+      } else {
+        const r = await api.similar(query.trim())
+        setListRows(r.items); setListTotal(r.items.length); setListPage(1)
+        if (!r.indexed_documents) setListNote('아직 유사 검색용 색인이 만들어진 문서가 없습니다. (요약을 마친 문서가 색인됩니다)')
+      }
+    } catch (e) {
+      setListError(toApiError(e).message); setListRows([])
+    } finally {
+      setListLoading(false)
+    }
+  }, [])
+  useEffect(() => {
+    if (tab === 'list' && listRows === null && !listLoading) void searchList('keyword', '', 1)
+  }, [tab, listRows, listLoading, searchList])
+  const listPages = Math.max(1, Math.ceil(listTotal / listSize))
+
   const busy = job.stage === 'uploading' || job.stage === 'extracting' || job.stage === 'summarizing'
   const allowed = cfg?.allowed_exts ?? DEFAULT_EXTS
   const maxMb = cfg?.max_upload_mb ?? 20
@@ -111,7 +150,7 @@ export default function App() {
     setResultTab('summary')
   }
 
-  /** 요약하기 / 다시 시도. summaryOnly: 업로드가 이미 끝났으면 IF-02 만 다시 */
+  /** 시작하기 / 다시 시도. summaryOnly: 업로드가 이미 끝났으면 IF-02 만 다시 */
   const run = async (summaryOnly: boolean) => {
     if (job.stage === 'loading') return
     let docId = summaryOnly ? job.docId : undefined
@@ -233,6 +272,27 @@ export default function App() {
     else setResult({ ...result, modes: (result.modes ?? []).filter((x) => x !== mode) })
   }
 
+  /** 목록에서 결과 삭제 (v0.22): 마지막 결과면 업로드 파일까지 */
+  const removeListRow = async (r: ListRow) => {
+    const mode = r.mode ?? null
+    if (!window.confirm(deleteConfirm(r.file_name, mode, shortTime(r.created_at), r.doc_modes ?? []))) return
+    const key = listRowKey(r)
+    setDeletingKey(key); setListError(null)
+    try {
+      const res = await api.remove(r.document_id, mode)
+      onDeleted(r.document_id, mode, res.document_deleted)
+      // 지금 쪽이 비면 앞 쪽으로 (행 1개 남은 상태에서 지운 경우)
+      const lastOnPage = (listRows?.length ?? 0) <= 1 && listPage > 1
+      await searchList('keyword', listQ, lastOnPage ? listPage - 1 : listPage)
+      setListNote(res.document_deleted ? `'${r.file_name}' 을(를) 삭제했습니다 (업로드 파일 포함).`
+        : `'${r.file_name}' 의 ${MODE_LABEL[mode!]} 요약 결과를 삭제했습니다.`)
+    } catch (e) {
+      setListError(toApiError(e).message)
+    } finally {
+      setDeletingKey(null)
+    }
+  }
+
   const previewFile = converted ?? file
   // PDF 는 미리보기에서 쪽수를 알 수 있으므로 상한을 넘으면 올리기 전에 알린다 (HWP 는 변환 후 서버가 알림)
   const maxPages = cfg?.max_pages ?? 300
@@ -248,6 +308,10 @@ export default function App() {
   const savedLoading = job.stage === 'loading'
   const docId = 'docId' in job ? job.docId : undefined
   const canSubmit = !modeLoading && !savedLoading && !busy && (!!file || docId !== undefined) && !shownFileError && (job.stage !== 'done' || modeChanged)
+  // 진입점 정리: 시작 전(파일만 고른 상태 포함)에는 미리보기·결과 칸을 숨긴다.
+  // 처리 중·불러오기·오류·저장 문서·결과가 있을 때만 보여준다.
+  const showWorkspace = !!result || busy || job.stage === 'loading' || job.stage === 'error'
+    || (job.stage === 'idle' && job.docId !== undefined)
   const blockedReason = savedLoading || modeLoading ? '문서를 불러오는 중입니다' : busy ? '처리 중입니다'
     : job.stage === 'done' && !modeChanged ? "이미 이 방식으로 요약했습니다. 요약 방식을 바꾸거나 '새 문서 요약'으로 새로 시작하세요"
     : !file && docId === undefined ? '파일을 먼저 선택하세요' : shownFileError ? '선택한 파일을 사용할 수 없습니다' : null
@@ -255,7 +319,22 @@ export default function App() {
   return (
     <div className="app">
       <Header tab={tab} onTab={setTab} onHome={goHome} fakeMode={cfg?.ai.mode === 'fake'}
-        homeTitle={busy ? '처리 중에는 요약하기 화면으로 이동만 합니다' : '처음 화면으로'} />
+        homeTitle={busy ? '처리 중에는 요약하기 화면으로 이동만 합니다' : '처음 화면으로'}
+        center={tab === 'upload' && showWorkspace ? (
+          <CompactBar
+            file={file} accept={allowed.join(',')}
+            busy={busy} canSubmit={canSubmit} submitBlockedReason={blockedReason}
+            onFile={chooseFile} loading={savedLoading}
+            summaryMode={summaryMode} onSummaryMode={chooseSummaryMode}
+            onSubmit={() => run(docId !== undefined && (job.stage === 'idle' || job.stage === 'error' || job.stage === 'done'))}
+          />
+        ) : tab === 'list' ? (
+          <SearchIsland
+            q={listQ} mode={listMode} loading={listLoading}
+            onQ={setListQ} onMode={setListMode}
+            onSubmit={() => searchList(listMode, listQ, 1)}
+          />
+        ) : undefined} />
       {cfgError && (
         <div className="banner err">{cfgError} <button className="btn sm" onClick={loadConfig}>다시 연결</button></div>
       )}
@@ -263,18 +342,24 @@ export default function App() {
       <ModelPanel cfg={cfg} onRefresh={loadConfig} />
 
       {tab === 'list' ? (
-        <DocumentList onOpen={openSaved} onDeleted={onDeleted} />
+        <DocumentList
+          rows={listRows} mode={listMode} page={listPage} pages={listPages} total={listTotal}
+          loading={listLoading} error={listError} note={listNote}
+          deletingKey={deletingKey} onRemove={removeListRow}
+          onOpen={openSaved} onPage={(p) => searchList(listMode, listQ, p)}
+        />
       ) : (
         <>
           <UploadCard
-            file={file} fileError={shownFileError} accept={allowed}
+            file={file} fileError={shownFileError} accept={allowed} maxMb={maxMb}
             busy={busy} canSubmit={canSubmit} submitBlockedReason={blockedReason}
-            onFile={chooseFile}
+            onFile={chooseFile} onOpenSaved={openSaved} compact={showWorkspace}
             summaryMode={summaryMode} onSummaryMode={chooseSummaryMode}
             // 업로드가 끝난 문서(목록에서 연 요약 전 문서, 요약 실패 후 모델을 바꾼 경우)는 요약(IF-02)만 다시
             // 결과 화면에서 요약 방식만 바꾼 경우도 업로드 없이 요약만 다시
             onSubmit={() => run(docId !== undefined && (job.stage === 'idle' || job.stage === 'error' || job.stage === 'done'))}
           />
+          {showWorkspace && (
           <div className="workspace" ref={workspace} style={{ gridTemplateColumns: `${shownPreviewW}px 16px minmax(0, 1fr)` }}>
             <aside className="card preview-card">
               <PdfPreview key={previewFile ? `${previewFile.name}:${previewFile.size}:${previewFile.lastModified}` : 'none'}
@@ -292,8 +377,8 @@ export default function App() {
               {savedLoading && <div className="placeholder" role="status">문서 불러오는 중…</div>}
               {job.stage === 'idle' && !result && (
                 <div className="placeholder">
-                  {job.docId !== undefined ? '아직 요약하지 않은 문서입니다. 요약하기를 누르세요.'
-                    : '파일을 선택하고 요약하기를 누르면 여기에 결과가 나옵니다.'}
+                  {job.docId !== undefined ? '아직 요약하지 않은 문서입니다. 시작하기를 누르세요.'
+                    : '파일을 선택하고 시작하기를 누르면 여기에 결과가 나옵니다.'}
                 </div>
               )}
               {(job.stage === 'uploading' || job.stage === 'extracting' || job.stage === 'summarizing') && (
@@ -311,7 +396,7 @@ export default function App() {
                 </>
               )}
             </main>
-          </div>
+          </div>)}
         </>
       )}
     </div>
