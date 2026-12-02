@@ -1,4 +1,4 @@
-"""PDF Brief AI 백엔드 진입점.
+"""Dr.Doc(똑똑) 백엔드 진입점.
 
 실행: cd backend && uv run python -m app            (config.yaml server 의 주소·포트, HTTPS 설정 반영)
       또는 uv run uvicorn app.main:app --port 8000  (http 전용 — 예전 방식, HTTPS_ENABLED=1 이면 시작을 거부)
@@ -83,7 +83,7 @@ def create_app(cfg: dict | None = None, ai: ai_service.AIService | None = None) 
         app.state.ai.shutdown()                        # 띄운 llama-server 종료
         db.close()
 
-    app = FastAPI(title="PDF Brief AI", version="0.1.0", lifespan=lifespan)
+    app = FastAPI(title="Dr.Doc (똑똑)", version="0.1.0", lifespan=lifespan)
     app.add_middleware(CORSMiddleware, allow_origins=cfg.get("server", {}).get("cors_origins", ["*"]),
                        allow_methods=["*"], allow_headers=["*"],
                        expose_headers=["Content-Disposition"])

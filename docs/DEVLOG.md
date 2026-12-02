@@ -1,5 +1,17 @@
 # DEVLOG.md
 
+> 버전 규칙 (2026-12-02): 커밋은 두 자리 `vX.XX` (minor 를 1씩), 릴리스 태그는 세 자리 `vX.Y.Z`.
+> 릴리스: **v1.0.0** = 커밋 `3977ab9` (v0.20) — 공식 첫 릴리스.
+> 프로그램 이름: 영어 **Dr.Doc**, 한국어 **똑똑** (2026-12-02 확정, 과제 문서상 이름 'PDF Brief AI 시스템').
+
+## v0.21 (예정) — 2026-12-02 · 프로그램 이름 Dr.Doc(똑똑) 반영
+- 화면: 헤더 'PDF 요약 도구' → **Dr.Doc 똑똑** (똑똑은 작은 회색 글씨, 누르면 홈 그대로), 브라우저 탭 제목 'Dr.Doc 똑똑'
+- 백엔드 표기: API 문서 제목(FastAPI title), 실행기 설명, pyproject 설명, config.yaml·schema.sql 머리 주석
+- 문서: README 제목, PRD 개요, DEVLOG 머리말(이름·버전 규칙·v1.0.0 태그)
+- 바꾸지 않음: 내부 식별자 `pdfbrief`(DB 이름·컨테이너·`PDFBRIEF_*` 환경변수·로거·frontend 패키지명) — 바꾸면 기존 DB·설정이 끊김.
+  과제 산출물·요구사항 정의서 파일명('PDF Brief AI 시스템 …'), bench(모델 벤치 도구)
+- e2e: 홈 버튼 찾기를 이름 'Dr.Doc 똑똑' 으로 (smoke.mjs, missing-file.mjs)
+
 ## v0.19 (예정) — 2026-12-01 · 요약 결과에서 '결론' 소제목 제거
 - 요청: 요약 결과에 고정으로 붙는 '개요 / 핵심 내용 / 결론' 중 '결론' 소제목을 뺌. 소제목은 LLM 출력이 아니라 화면·내보내기의 고정 문구
   (LLM 은 overview·key_points·conclusion JSON 만 냄 — 프롬프트·API·DB 는 그대로)

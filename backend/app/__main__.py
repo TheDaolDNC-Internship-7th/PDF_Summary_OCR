@@ -20,7 +20,7 @@ from .main import TLS_ACTIVE_ENV, check_tls, setup_logging
 def main(argv: list[str] | None = None) -> int:
     cfg = config.get()
     srv = cfg.get("server", {}) or {}
-    ap = argparse.ArgumentParser(prog="python -m app", description="PDF Brief AI 백엔드")
+    ap = argparse.ArgumentParser(prog="python -m app", description="Dr.Doc(똑똑) 백엔드")
     ap.add_argument("--host", default=srv.get("host", "127.0.0.1"))
     ap.add_argument("--port", type=int, default=int(srv.get("port", 8000)))
     args = ap.parse_args(argv)

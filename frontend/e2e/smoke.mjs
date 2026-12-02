@@ -40,7 +40,7 @@ if (cfgRes?.ai?.mode !== 'fake') {
 
 try {
   await page.goto(BASE)
-  await page.getByText('PDF 요약 도구').first().waitFor()
+  await page.getByRole('button', { name: 'Dr.Doc 똑똑' }).waitFor()
   await shot(page, '01-initial')
   check('SCR-01 초기: 요약하기 비활성', await page.getByRole('button', { name: '요약하기' }).last().isDisabled())
 
@@ -261,7 +261,7 @@ try {
   // 제목 클릭 → 홈 (문서 목록에서도, 결과 화면에서도 첫 화면으로)
   await page.locator('.tabs').getByRole('button', { name: '문서 목록' }).click()
   await page.locator('.doc-table').waitFor()
-  await page.getByRole('button', { name: 'PDF 요약 도구' }).click()
+  await page.getByRole('button', { name: 'Dr.Doc 똑똑' }).click()
   check('제목 클릭 → 홈(요약하기 첫 화면)', await page.getByText('선택된 파일 없음').isVisible()
     && (await page.locator('.tabs button.active').innerText()) === '요약하기')
 
@@ -322,7 +322,7 @@ try {
   await page.getByRole('button', { name: '새 문서 요약' }).click()
   // 긴 문서 (LONG_PDF 가 있을 때만): 썸네일 전 쪽, 원문 마지막 쪽까지 (DF-02)
   if (process.env.LONG_PDF) {
-    await page.getByRole('button', { name: 'PDF 요약 도구' }).click()
+    await page.getByRole('button', { name: 'Dr.Doc 똑똑' }).click()
     await page.locator('input[type=file]').setInputFiles(process.env.LONG_PDF)
     await page.locator('.thumb').first().waitFor()
     const n = await page.locator('.thumb').count()
@@ -339,7 +339,7 @@ try {
 
   // 한글 문서 (HWP_SAMPLE 이 있을 때만 — 백엔드에 rhwp 또는 가짜 변환기 필요)
   if (process.env.HWP_SAMPLE) {
-    await page.getByRole('button', { name: 'PDF 요약 도구' }).click()
+    await page.getByRole('button', { name: 'Dr.Doc 똑똑' }).click()
     await page.locator('input[type=file]').setInputFiles(process.env.HWP_SAMPLE)
     check('HWP 선택 → 변환 안내 미리보기', await page.getByText('한글 문서는 바로 미리볼 수 없습니다').isVisible())
     await page.getByRole('button', { name: '요약하기' }).last().click()

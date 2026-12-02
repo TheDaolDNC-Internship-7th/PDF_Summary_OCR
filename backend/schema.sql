@@ -1,4 +1,4 @@
--- PDF Brief AI 물리 스키마 — PostgreSQL 16 + pgvector + pg_trgm
+-- Dr.Doc(똑똑) 물리 스키마 — PostgreSQL 16 + pgvector + pg_trgm
 -- 근거: deliverables/200_분석설계/260. ERD (물리 ERD 다이어그램) 3장 컬럼 정의
 -- 여러 번 실행해도 안전 (IF NOT EXISTS). 백엔드가 시작할 때 자동 적용하며, 운영자 매뉴얼처럼 psql 로 직접 실행해도 된다.
 

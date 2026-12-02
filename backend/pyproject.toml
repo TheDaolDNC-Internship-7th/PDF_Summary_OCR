@@ -1,7 +1,7 @@
 [project]
 name = "pdf-brief-backend"
 version = "0.1.0"
-description = "PDF Brief AI 시스템 백엔드 (FastAPI) — 업로드·텍스트/OCR 추출·키워드 분류·요약·검색"
+description = "Dr.Doc(똑똑) 백엔드 (FastAPI) — 업로드·텍스트/OCR 추출·키워드 분류·요약·검색"
 requires-python = ">=3.10"
 dependencies = [
     "fastapi>=0.115",

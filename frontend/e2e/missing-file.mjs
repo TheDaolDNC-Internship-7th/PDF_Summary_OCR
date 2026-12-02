@@ -36,7 +36,7 @@ try {
   assert.equal(await page.getByRole('button', { name: '요약하기', exact: true }).last().isDisabled(), true)
   assert.deepEqual(summaryRequests, [])
   // 로딩 도중 홈으로 돌아가면 늦게 도착한 상세 응답도 무시한다.
-  await page.getByText('PDF 요약 도구', { exact: true }).click()
+  await page.getByRole('button', { name: 'Dr.Doc 똑똑' }).click()
   const lateDetail = page.waitForResponse((res) => new URL(res.url()).pathname === '/api/documents/2')
   releaseDetail()
   await lateDetail
