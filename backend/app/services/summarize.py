@@ -320,14 +320,15 @@ def summarize(pages: list[dict], llm: str, ai: AIService, cfg: dict,
     sc = cfg.get("summary", {})
     t0 = time.perf_counter()
     max_chars = int(sc.get("max_chars", 60000))
-    full = "\n\n".join(f"[p.{p['page_no']}]\n{p['text']}" for p in pages if p["text"].strip())
+    limited_pages = _limit_pages(pages, max_chars)
+    full = "\n\n".join(f"[p.{p['page_no']}]\n{p['text']}" for p in limited_pages if p["text"].strip())
     full = full[:max_chars]
     chunk_chars = int(sc.get("chunk_chars", 6000))
 
     sections: list[dict] = []
     if mode == "sections":
         ss = sc.get("sections") or {}
-        parts = split_sections(_limit_pages(pages, max_chars), int(ss.get("min_chars", 1500)), int(ss.get("max_sections", 8)))
+        parts = split_sections(limited_pages, int(ss.get("min_chars", 1500)), int(ss.get("max_sections", 8)))
         sections = summarize_sections(parts, llm, ai, cfg) if parts else []
         log.info("구간 요약: %d개 %s", len(sections), [_where(s["page_from"], s["page_to"]) for s in sections])
 
@@ -337,7 +338,7 @@ def summarize(pages: list[dict], llm: str, ai: AIService, cfg: dict,
             for s in sections)
     elif len(full) > chunk_chars:                                 # map → reduce (FR-06)
         notes = []
-        for where, text in split_chunks(pages, chunk_chars):
+        for where, text in split_chunks(limited_pages, chunk_chars):
             out, _ = ai.chat(llm, SYSTEM, CHUNK_PROMPT.format(where=where, text=text))
             notes.append(f"({where})\n{out.strip()}")
         source = "다음은 긴 문서를 부분별로 정리한 메모이다.\n\n" + "\n\n".join(notes)
