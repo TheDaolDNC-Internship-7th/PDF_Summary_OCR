@@ -199,7 +199,7 @@ $env:PDFBRIEF_FAKE_AI="1"; uv run python -m app   # Windows PowerShell
 | 키워드 (SCR-04) | 분류별 색 칩, 원문·요약문 하이라이트, 칩으로 필터, 요약문 번호 → 원문 위치로 이동 · 원문은 블록별 종류 표시(제목·본문·표·그림), 표는 표로, 그림 읽기 결과는 '그림 판독' 표시 |
 | 미리보기 블록 표시 | 요약 뒤 미리보기에 추출한 블록의 경계·읽기 순서 번호를 겹쳐 표시 (왼쪽 위 '블록 표시' 로 끄고 켬) |
 | 모델 목록 | 화면 오른쪽 가장자리 **‹ 모델** — 지금 쓰는 OCR·그림 읽기·요약·임베딩 모델과 HWP·Office 변환기, 준비 안 된 항목은 이유 표시 (› 로 닫기) |
-| 문서 목록 (SCR-05) | 문서명·키워드 검색, 유사 문서 검색(임베딩), 저장된 결과 다시 열기 |
+| 문서 목록 (SCR-05) | 문서명·키워드 검색, 유사 문서 검색(임베딩), 저장된 결과 다시 열기 · 행 = 요약 결과 (같은 문서의 **기본·구간별 결과가 따로** 남음, 같은 업로드의 결과끼리 묶어 표시 · 업로드 시각으로 같은 이름의 다른 업로드와 구분) · 결과마다 **삭제** (문서의 마지막 결과면 업로드 파일·변환 PDF·원문까지 지움) |
 
 ## 4. API (요구사항 정의서 IF-01 ~ 06)
 
@@ -209,9 +209,10 @@ $env:PDFBRIEF_FAKE_AI="1"; uv run python -m app   # Windows PowerShell
 |---|---|---|
 | IF-01 | `POST /api/documents` | 업로드 + 텍스트/OCR 추출 (file: multipart, `image_ocr`: 그림 속 글자도 읽기 — 생략하면 켬, `false` 로 끔). `?stream=1` 이면 진행을 NDJSON 줄(`{"page","pages","step"}`)로 보내고 마지막 줄 `{"done": true, "result" \| "error"}` |
 | IF-02 | `POST /api/documents/{id}/summary` | 키워드 분류 + 요약 (`{"llm": "local", "mode": "default" \| "sections"}`, 로컬 모델만 — `ollama` 는 `local` 과 같음, `mode` 생략 시 default) |
-| IF-03 | `GET /api/documents?q=&page=` | 문서 목록·검색 (10건 단위) |
-| IF-04 | `GET /api/documents/{id}` | 문서 상세 (원문·요약·키워드, 쪽마다 블록 `[{type, text, bbox, rescued}]`) |
-| IF-05 | `GET /api/documents/{id}/download?format=txt\|pdf` | 요약 파일 다운로드 |
+| IF-03 | `GET /api/documents?q=&page=` | 문서 목록·검색 (10건 단위, 행 = 요약 결과 · `mode`·`result_count`·`doc_modes`, 같은 업로드끼리 붙여 정렬) |
+| IF-04 | `GET /api/documents/{id}?mode=` | 문서 상세 (원문·그 방식의 요약·키워드 — `mode` 생략 시 가장 최근, `modes` = 저장된 방식들, 쪽마다 블록 `[{type, text, bbox, rescued}]`) |
+| IF-05 | `GET /api/documents/{id}/download?format=txt\|pdf&mode=` | 요약 파일 다운로드 (`mode` 생략 시 가장 최근 결과) |
+| — | `DELETE /api/documents/{id}?mode=` | 요약 결과 삭제 (마지막 결과면 문서·업로드 파일까지, `mode` 생략 = 문서 전체) |
 | IF-06 | `GET /api/search/similar?q=` 또는 `?document_id=` | 유사 문서 검색 |
 | — | `GET /api/config` · `GET /api/documents/{id}/file` · `POST /api/search/reindex` | 화면 설정·모델 상태 / 원본 파일 / 유사 검색 색인 재생성 |
 

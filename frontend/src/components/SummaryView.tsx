@@ -3,6 +3,7 @@ import { useState } from 'react'
 import { api, toApiError } from '../api/client'
 import type { DocumentDetail } from '../api/types'
 import { docInfoLine } from '../lib/format'
+import { MODE_LABEL } from '../messages'
 import { Highlighted } from './Highlighted'
 import { SectionPager } from './SectionPager'
 
@@ -13,7 +14,7 @@ export function SummaryView({ doc, onNew }: { doc: DocumentDetail; onNew: () => 
   const download = async (fmt: 'txt' | 'pdf') => {
     setBusy(fmt); setError(null)
     try {
-      await api.download(doc.document_id, fmt, doc.file_name)
+      await api.download(doc.document_id, fmt, doc.file_name, s.mode)   // 보고 있는 방식의 결과
     } catch (e) {
       setError(toApiError(e).message)
     } finally {
@@ -23,6 +24,12 @@ export function SummaryView({ doc, onNew }: { doc: DocumentDetail; onNew: () => 
   return (
     <div className="summary">
       <div className="doc-info">{docInfoLine(doc)}</div>
+      {(doc.modes?.length ?? 0) > 1 && (
+        <div className="muted small saved-modes">
+          저장된 결과: {doc.modes!.map((m) => (m === s.mode ? `${MODE_LABEL[m]}(보는 중)` : MODE_LABEL[m])).join(' · ')}
+          {' — 위 요약 방식을 바꾸면 다른 결과를 봅니다'}
+        </div>
+      )}
       <h3>개요</h3>
       <p>{s.overview}</p>
       <h3>핵심 내용</h3>

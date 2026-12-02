@@ -313,13 +313,76 @@ try {
   const uploadsBefore = uploadCalls
   const [req] = await Promise.all([page.waitForRequest('**/api/documents/*/summary'), submitBtn.click()])
   modeSent = req.postDataJSON()?.mode ?? null
-  await page.waitForResponse((r) => r.url().includes('/api/documents/') && r.request().method() === 'GET' && /\/documents\/\d+$/.test(r.url()))
+  await page.waitForResponse((r) => r.url().includes('/api/documents/') && r.request().method() === 'GET' && /\/documents\/\d+(\?|$)/.test(r.url()))
   await page.locator('.result-tabs').waitFor()
   check('방식 바꿔 다시 요약: mode=default, 업로드 없음, 구간 요약 사라짐',
     modeSent === 'default' && uploadCalls === uploadsBefore && (await page.getByText('구간별 요약').count()) === 0,
     `mode=${modeSent} upload ${uploadsBefore}→${uploadCalls}`)
   check('다시 요약 후 요약하기 비활성', await submitBtn.isDisabled())
-  await page.getByRole('button', { name: '새 문서 요약' }).click()
+
+  // v0.22 방식별 보관: 기본·구간별 결과가 둘 다 남고, 저장된 방식으로 바꾸면 다시 요약 없이 그 결과를 본다
+  check('저장된 결과 안내: 기본·구간별', (await page.locator('.saved-modes').innerText()).includes('구간별'))
+  const callsBeforeSwitch = summaryCalls
+  await page.getByLabel('구간별', { exact: true }).check()
+  await page.locator('.section-no').first().waitFor()
+  check('저장된 구간별로 전환: 다시 요약 없음 + 구간 요약 보임 + 요약하기 비활성',
+    summaryCalls === callsBeforeSwitch && await submitBtn.isDisabled(), `summary 호출 ${callsBeforeSwitch}→${summaryCalls}`)
+
+  // 목록: 행 = 요약 결과. 같은 업로드의 결과끼리 묶여 보이고 결과별로 삭제.
+  // 같은 파일을 한 번 더 올려 요약해 둔다 (API 로) — 같은 이름의 다른 업로드와 구분되는지까지 본다 (v0.22 사용자 보고 상황)
+  const fd = new FormData()
+  fd.append('file', new Blob([fs.readFileSync(path.resolve(SAMPLES, '../samples_real/arch_10p.pdf'))]), 'arch_10p.pdf')
+  const other = await fetch(`${BASE}/api/documents`, { method: 'POST', body: fd }).then((r) => r.json())
+  await fetch(`${BASE}/api/documents/${other.document_id}/summary`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ mode: 'default' }) })
+  await page.locator('.tabs').getByRole('button', { name: '문서 목록' }).click()
+  const searchArch = async () => {
+    await page.getByPlaceholder(/문서명 또는 키워드/).fill('arch_10p')
+    await page.getByRole('button', { name: '검색' }).click()
+    await page.waitForTimeout(300)
+    await archRows.first().waitFor()
+  }
+  const archRows = page.locator('.doc-table tbody tr')
+  const rowInfo = async () => Promise.all((await archRows.all()).map(async (r) => ({
+    tag: await r.locator('.mode-tag').innerText().catch(() => '-'),
+    same: (await r.locator('td.name').innerText()).includes('같은 업로드'),
+  })))
+  await searchArch()
+  const info = await rowInfo()
+  // 순서: [다른 업로드 기본(가장 최근)] [방금 문서 기본] [방금 문서 구간별 — 같은 업로드 표시]
+  check('목록: 같은 업로드의 기본·구간별은 붙어서(둘째는 같은 업로드 표시), 같은 이름의 다른 업로드는 따로',
+    info.length === 3 && info[0].tag === '기본' && !info[0].same && info[1].tag === '기본' && !info[1].same
+      && info[2].tag === '구간별' && info[2].same,
+    info.map((x) => `${x.tag}${x.same ? '(같은 업로드)' : ''}`).join(','))
+  check('목록: 업로드 시각 표시', /\d\d-\d\d \d\d:\d\d/.test(await archRows.first().locator('td.time').first().innerText()))
+  await shot(page, '14-list-modes')
+  let dialogMsg = ''
+  const deleteRow = async (n) => {
+    page.once('dialog', (d) => { dialogMsg = d.message(); d.accept() })
+    const [res] = await Promise.all([
+      page.waitForResponse((r) => r.request().method() === 'DELETE'),
+      archRows.nth(n).getByRole('button', { name: /삭제/ }).click(),
+    ])
+    await page.waitForTimeout(300)
+    return res.json()
+  }
+  const del1 = await deleteRow(2)                                     // 방금 문서의 구간별 (지금 화면에 열려 있는 결과)
+  const after1 = await rowInfo()
+  check('구간별 결과 삭제: 이 업로드에 기본이 남는다는 확인 + 파일 유지 + 두 업로드의 기본만 남음',
+    dialogMsg.includes("이 업로드에 '기본' 결과가 남으므로") && dialogMsg.includes(' 업로드)') && del1.document_deleted === false
+      && after1.length === 2 && after1.every((x) => x.tag === '기본' && !x.same), dialogMsg.split('\n')[0])
+  await page.locator('.tabs').getByRole('button', { name: '요약하기' }).click()
+  check('보고 있던 결과를 지우면 요약하기 첫 화면으로', await page.getByText('선택된 파일 없음').isVisible())
+  await page.locator('.tabs').getByRole('button', { name: '문서 목록' }).click()
+  await searchArch()
+  const del2 = await deleteRow(1)                                     // 방금 문서의 마지막 결과(기본) — 다른 업로드(0번)는 그대로
+  const gone = (await fetch(`${BASE}/api/documents/${del2.document_id}/file`)).status   // 브라우저 밖에서 확인 (콘솔 404 안 남김)
+  const rest = await fetch(`${BASE}/api/documents?q=arch_10p`).then((r) => r.json())
+  const restFile = rest.items.length === 1 ? (await fetch(`${BASE}/api/documents/${rest.items[0].document_id}/file`)).status : 0
+  check('마지막 결과 삭제: 파일까지 지운다는 확인 + 그 업로드 파일 404 + 같은 이름의 다른 업로드 파일은 그대로',
+    dialogMsg.includes('업로드한 파일') && dialogMsg.includes('같은 이름의 다른 업로드에는 영향이 없습니다')
+      && del2.document_deleted === true && gone === 404 && restFile === 200, `삭제 ${gone} · 남은 업로드 ${restFile}`)
+  await page.getByRole('button', { name: 'Dr.Doc 똑똑' }).click()
   // 긴 문서 (LONG_PDF 가 있을 때만): 썸네일 전 쪽, 원문 마지막 쪽까지 (DF-02)
   if (process.env.LONG_PDF) {
     await page.getByRole('button', { name: 'Dr.Doc 똑똑' }).click()

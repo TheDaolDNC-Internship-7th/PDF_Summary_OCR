@@ -1,12 +1,24 @@
 // SCR-05 문서 목록·검색: 키워드 검색(IF-03) / 유사 문서 검색(IF-06), 10건 페이지, 빈 결과(MSG-06), 행 클릭 → 저장된 결과
+// v0.22: 행 = 요약 결과(문서 × 요약 방식). 기본·구간별 결과가 따로 남고, 결과마다 삭제 (마지막 결과면 업로드 파일까지)
 import { useCallback, useEffect, useState } from 'react'
 import { api, toApiError } from '../api/client'
-import { MSG } from '../messages'
+import type { SummaryMode } from '../api/types'
+import { shortTime } from '../lib/format'
+import { MODE_LABEL, MSG, deleteConfirm } from '../messages'
 
 type Mode = 'keyword' | 'similar'
-interface Row { document_id: number; file_name: string; created_at: string; keywords: string[]; score?: number }
+interface Row {
+  document_id: number; file_name: string; created_at: string; keywords: string[]; score?: number
+  mode?: SummaryMode | null; summarized_at?: string | null; result_count?: number; doc_modes?: SummaryMode[]
+}
 
-export function DocumentList({ onOpen }: { onOpen: (id: number, name: string) => void }) {
+interface Props {
+  onOpen: (id: number, name: string, mode?: SummaryMode | null) => void
+  /** 삭제한 뒤 알림 — 지금 화면에 열린 결과였으면 App 이 화면을 정리한다 */
+  onDeleted?: (id: number, mode: SummaryMode | null, documentDeleted: boolean) => void
+}
+
+export function DocumentList({ onOpen, onDeleted }: Props) {
   const [q, setQ] = useState('')
   const [mode, setMode] = useState<Mode>('keyword')
   const [rows, setRows] = useState<Row[] | null>(null)
@@ -16,6 +28,7 @@ export function DocumentList({ onOpen }: { onOpen: (id: number, name: string) =>
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [note, setNote] = useState<string | null>(null)
+  const [deleting, setDeleting] = useState<string | null>(null)       // 삭제 중인 행 key
 
   const search = useCallback(async (m: Mode, query: string, p: number) => {
     setLoading(true); setError(null); setNote(null)
@@ -36,6 +49,26 @@ export function DocumentList({ onOpen }: { onOpen: (id: number, name: string) =>
   }, [])
 
   useEffect(() => { search('keyword', '', 1) }, [search])   // 화면에 들어오면 최신순 10건
+
+  const remove = async (r: Row) => {
+    const mode = r.mode ?? null
+    if (!window.confirm(deleteConfirm(r.file_name, mode, shortTime(r.created_at), r.doc_modes ?? []))) return
+    const key = rowKey(r)
+    setDeleting(key); setError(null)
+    try {
+      const res = await api.remove(r.document_id, mode)
+      onDeleted?.(r.document_id, mode, res.document_deleted)
+      // 지금 쪽이 비면 앞 쪽으로 (행 1개 남은 상태에서 지운 경우)
+      const lastOnPage = (rows?.length ?? 0) <= 1 && page > 1
+      await search('keyword', q, lastOnPage ? page - 1 : page)
+      setNote(res.document_deleted ? `'${r.file_name}' 을(를) 삭제했습니다 (업로드 파일 포함).`
+        : `'${r.file_name}' 의 ${MODE_LABEL[mode!]} 요약 결과를 삭제했습니다.`)
+    } catch (e) {
+      setError(toApiError(e).message)
+    } finally {
+      setDeleting(null)
+    }
+  }
 
   const similarBlocked = mode === 'similar' && !q.trim()
   const pages = Math.max(1, Math.ceil(total / size))
@@ -60,17 +93,42 @@ export function DocumentList({ onOpen }: { onOpen: (id: number, name: string) =>
 
       <table className="doc-table">
         <thead>
-          <tr><th>문서명</th><th>업로드일</th><th>대표 키워드</th><th className="num">유사도</th></tr>
+          <tr>
+            <th>문서명</th><th>요약 방식</th>
+            <th title="같은 파일을 여러 번 올리면 업로드마다 따로 저장됩니다 — 업로드 시각으로 구분">업로드</th>
+            <th>요약</th>
+            <th>대표 키워드</th><th className="num">유사도</th>{mode === 'keyword' && <th className="act" />}
+          </tr>
         </thead>
         <tbody>
-          {rows?.map((r) => (
-            <tr key={r.document_id} onClick={() => onOpen(r.document_id, r.file_name)} title="클릭하면 저장된 요약 결과를 엽니다">
-              <td className="name">{r.file_name}</td>
-              <td>{r.created_at.slice(0, 10)}</td>
+          {rows?.map((r, i) => {
+            // 바로 위 행과 같은 업로드(문서)의 다른 결과면 묶음 표시 — 같은 이름의 다른 업로드와 구분
+            const sameUpload = mode === 'keyword' && i > 0 && rows[i - 1].document_id === r.document_id
+            return (
+            <tr key={rowKey(r)} className={sameUpload ? 'same-upload' : undefined}
+              onClick={() => onOpen(r.document_id, r.file_name, r.mode)}
+              title="클릭하면 저장된 요약 결과를 엽니다">
+              <td className="name">{sameUpload
+                ? <span className="muted" title="바로 위와 같은 업로드의 다른 요약 결과">└ 같은 업로드</span> : r.file_name}</td>
+              <td>{r.mode ? <span className={`mode-tag ${r.mode}`}>{MODE_LABEL[r.mode]}</span>
+                : mode === 'keyword' ? <span className="muted">요약 전</span> : <span className="muted">최근 결과</span>}</td>
+              <td className="time">{shortTime(r.created_at)}</td>
+              <td className="time">{r.summarized_at ? shortTime(r.summarized_at) : '-'}</td>
               <td className="muted">{r.keywords.slice(0, 3).join(' · ') || '-'}</td>
               <td className="num">{r.score === undefined ? '—' : r.score.toFixed(2)}</td>
+              {mode === 'keyword' && (
+                <td className="act">
+                  <button type="button" className="btn sm danger" disabled={deleting !== null}
+                    aria-label={`${r.file_name} ${r.mode ? MODE_LABEL[r.mode] + ' 요약 결과' : '문서'} 삭제`}
+                    title={r.mode && (r.doc_modes?.length ?? 0) > 1 ? '이 요약 결과만 삭제' : '삭제 (업로드 파일·원문까지)'}
+                    onClick={(e) => { e.stopPropagation(); remove(r) }}>
+                    {deleting === rowKey(r) ? '삭제 중…' : '삭제'}
+                  </button>
+                </td>
+              )}
             </tr>
-          ))}
+            )
+          })}
         </tbody>
       </table>
       {loading && <div className="muted center">불러오는 중…</div>}
@@ -93,3 +151,5 @@ export function DocumentList({ onOpen }: { onOpen: (id: number, name: string) =>
     </section>
   )
 }
+
+const rowKey = (r: Row) => `${r.document_id}:${r.mode ?? '-'}`

@@ -3,7 +3,7 @@ import axios, { AxiosError } from 'axios'
 import { newStreamState, pushText, type ExtractProgress } from '../lib/progress'
 import { MSG, type MsgId } from '../messages'
 import type {
-  ClientConfig, DocumentDetail, ListResponse, SimilarResponse, SummaryMode, SummaryResponse, UploadResponse,
+  ClientConfig, DeleteResponse, DocumentDetail, ListResponse, SimilarResponse, SummaryMode, SummaryResponse, UploadResponse,
 } from './types'
 
 export const http = axios.create({ baseURL: '/api' })
@@ -106,8 +106,13 @@ export const api = {
   /** IF-03 문서 목록·검색 */
   list: (q: string, page: number) => call<ListResponse>(http.get('/documents', { params: { q: q || undefined, page } })),
 
-  /** IF-04 문서 상세 */
-  detail: (id: number) => call<DocumentDetail>(http.get(`/documents/${id}`)),
+  /** IF-04 문서 상세. mode 를 주면 그 방식의 요약 결과 (없거나 생략하면 가장 최근 결과) */
+  detail: (id: number, mode?: SummaryMode | null) =>
+    call<DocumentDetail>(http.get(`/documents/${id}`, { params: { mode: mode ?? undefined } })),
+
+  /** 요약 결과 삭제. mode 가 없으면 문서 전체. 마지막 결과면 서버가 업로드 파일·원문까지 지운다 */
+  remove: (id: number, mode?: SummaryMode | null) =>
+    call<DeleteResponse>(http.delete(`/documents/${id}`, { params: { mode: mode ?? undefined } })),
 
   /** 저장된 원본 파일 (미리보기용) */
   original: async (id: number, name: string): Promise<File> => {
@@ -116,8 +121,8 @@ export const api = {
   },
 
   /** IF-05 요약 파일 다운로드 → 브라우저 저장 */
-  download: async (id: number, format: 'txt' | 'pdf', fileName: string) => {
-    const blob = await call<Blob>(http.get(`/documents/${id}/download`, { params: { format }, responseType: 'blob' }))
+  download: async (id: number, format: 'txt' | 'pdf', fileName: string, mode?: SummaryMode | null) => {
+    const blob = await call<Blob>(http.get(`/documents/${id}/download`, { params: { format, mode: mode ?? undefined }, responseType: 'blob' }))
     const stem = fileName.replace(/\.[^.]+$/, '')
     const a = document.createElement('a')
     a.href = URL.createObjectURL(blob)

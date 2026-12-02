@@ -46,20 +46,26 @@ export interface DocumentDetail {            // IF-04
   created_at: string
   text: string
   pages: PageText[]
-  summary: Summary | null
+  summary: Summary | null      // 요청한 방식의 결과 (없으면 가장 최근 결과)
+  modes?: SummaryMode[]        // 이 문서에 저장된 요약 방식들 (v0.22: 기본·구간별을 따로 보관)
   keywords: Keyword[]
   llm: string | null
   llm_model: string | null
 }
 
-export interface ListItem {
+export interface ListItem {                  // 행 = 요약 결과 (문서 × 요약 방식). 요약 전 문서는 mode=null 한 행
   document_id: number
   file_name: string
-  created_at: string
+  created_at: string            // 업로드 시각
   page_count: number
   keywords: string[]
   summarized: boolean
+  mode?: SummaryMode | null
+  summarized_at?: string | null // 이 결과를 만든 시각
+  result_count?: number         // 이 문서에 저장된 요약 결과 수 (1이면 지울 때 파일까지 지워짐)
+  doc_modes?: SummaryMode[]     // 이 문서(업로드)에 저장된 요약 방식들 — 삭제하면 무엇이 남는지 안내
 }
+export interface DeleteResponse { document_id: number; mode: SummaryMode | null; document_deleted: boolean }
 export interface ListResponse { items: ListItem[]; total: number; page: number; page_size: number }   // IF-03
 
 export interface SimilarItem { document_id: number; file_name: string; created_at: string; keywords: string[]; score: number }

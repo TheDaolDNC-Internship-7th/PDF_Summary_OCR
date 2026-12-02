@@ -50,6 +50,7 @@ export default function App() {
   const [summaryMode, setSummaryMode] = useState<SummaryMode>('default')       // 요약 방식: 기본 / 구간별
   const [job, setJob] = useState<Job>({ stage: 'idle' })
   const [result, setResult] = useState<DocumentDetail | null>(null)
+  const [modeLoading, setModeLoading] = useState(false)                       // 저장된 다른 방식 결과로 바꾸는 중
   const [resultTab, setResultTab] = useState<'summary' | 'keywords'>('summary')
   const [hoveredBlock, setHoveredBlock] = useState<string | null>(null)
   const [blockNavigation, setBlockNavigation] = useState<{ id: string } | null>(null)
@@ -100,6 +101,7 @@ export default function App() {
       ?? (isOffice(f) && cfg?.office?.available === false ? OFFICE_UNAVAILABLE : null)
     clearBlockLink()
     savedRequest.current += 1
+    setModeLoading(false)
     setPreviewRequest({ status: 'idle' })
     setFileError(err)
     setFile(err ? null : f)
@@ -135,7 +137,7 @@ export default function App() {
       setJob({ stage: 'summarizing', docId: id, uploadPct: 100, startedAt })
       // 구간별은 구간마다 LLM 을 한 번 더 부르므로 (최대 8구간 + 전체) 제한 시간을 늘린다
       await api.summarize(id, { mode: summaryMode, timeoutMs: (timeoutS * (summaryMode === 'sections' ? 10 : 3) + 60) * 1000 })
-      const detail = await api.detail(id)
+      const detail = await api.detail(id, summaryMode)
       setResult(detail)
       setResultTab('summary')
       setJob({ stage: 'done', docId: id })
@@ -154,14 +156,16 @@ export default function App() {
 
   const reset = () => {
     savedRequest.current += 1
+    setModeLoading(false)
     setPreviewRequest({ status: 'idle' })
     clearBlockLink()
     setFile(null); setConverted(null); setFileError(null); setResult(null); setJob({ stage: 'idle' }); setResultTab('summary')
   }
 
-  /** 문서 목록에서 열기: 저장된 결과를 불러온다 (다시 요약하지 않음) */
-  const openSaved = async (id: number, name: string) => {
+  /** 문서 목록에서 열기: 저장된 결과를 불러온다 (다시 요약하지 않음). mode: 목록 행의 요약 방식 (없으면 가장 최근 결과) */
+  const openSaved = async (id: number, name: string, mode?: SummaryMode | null) => {
     const request = ++savedRequest.current
+    setModeLoading(false)
     setJob({ stage: 'loading' })
     setFile(null)
     setConverted(null)
@@ -171,7 +175,7 @@ export default function App() {
     clearBlockLink()
     setFileError(null)
     try {
-      const detail = await api.detail(id)
+      const detail = await api.detail(id, mode)
       if (request !== savedRequest.current) return
       setResult(detail.summary ? detail : null)
       if (detail.summary) setSummaryMode(detail.summary.mode ?? 'default')    // 저장된 결과의 요약 방식으로 맞춤
@@ -200,6 +204,35 @@ export default function App() {
     }
   }
 
+  /** 요약 방식 선택. 결과 화면에서 이 문서에 이미 저장된 방식으로 바꾸면 그 결과를 바로 보여 준다 (다시 요약하지 않음) */
+  const chooseSummaryMode = async (m: SummaryMode) => {
+    setSummaryMode(m)
+    if (job.stage !== 'done' || !result || result.summary?.mode === m || !result.modes?.includes(m)) return
+    const request = ++savedRequest.current
+    const id = result.document_id
+    setModeLoading(true)
+    try {
+      const detail = await api.detail(id, m)
+      if (request !== savedRequest.current) return
+      clearBlockLink()
+      setResult(detail)
+    } catch (e) {
+      if (request !== savedRequest.current) return
+      setToast(toApiError(e).message)
+      setTimeout(() => setToast(null), 2500)
+    } finally {
+      if (request === savedRequest.current) setModeLoading(false)
+    }
+  }
+
+  /** 목록에서 결과를 지웠을 때: 지금 열린 결과(또는 문서 전체)였으면 첫 화면으로, 다른 방식만 지웠으면 저장 목록만 갱신 */
+  const onDeleted = (id: number, mode: SummaryMode | null, documentDeleted: boolean) => {
+    const shownId = result?.document_id ?? ('docId' in job ? job.docId : undefined)
+    if (shownId !== id) return
+    if (documentDeleted || !result || result.summary?.mode === mode) reset()
+    else setResult({ ...result, modes: (result.modes ?? []).filter((x) => x !== mode) })
+  }
+
   const previewFile = converted ?? file
   // PDF 는 미리보기에서 쪽수를 알 수 있으므로 상한을 넘으면 올리기 전에 알린다 (HWP 는 변환 후 서버가 알림)
   const maxPages = cfg?.max_pages ?? 300
@@ -214,8 +247,8 @@ export default function App() {
   const linkedDoc = job.stage === 'done' ? result : null
   const savedLoading = job.stage === 'loading'
   const docId = 'docId' in job ? job.docId : undefined
-  const canSubmit = !savedLoading && !busy && (!!file || docId !== undefined) && !shownFileError && (job.stage !== 'done' || modeChanged)
-  const blockedReason = savedLoading ? '문서를 불러오는 중입니다' : busy ? '처리 중입니다'
+  const canSubmit = !modeLoading && !savedLoading && !busy && (!!file || docId !== undefined) && !shownFileError && (job.stage !== 'done' || modeChanged)
+  const blockedReason = savedLoading || modeLoading ? '문서를 불러오는 중입니다' : busy ? '처리 중입니다'
     : job.stage === 'done' && !modeChanged ? "이미 이 방식으로 요약했습니다. 요약 방식을 바꾸거나 '새 문서 요약'으로 새로 시작하세요"
     : !file && docId === undefined ? '파일을 먼저 선택하세요' : shownFileError ? '선택한 파일을 사용할 수 없습니다' : null
 
@@ -230,14 +263,14 @@ export default function App() {
       <ModelPanel cfg={cfg} onRefresh={loadConfig} />
 
       {tab === 'list' ? (
-        <DocumentList onOpen={openSaved} />
+        <DocumentList onOpen={openSaved} onDeleted={onDeleted} />
       ) : (
         <>
           <UploadCard
             file={file} fileError={shownFileError} accept={allowed}
             busy={busy} canSubmit={canSubmit} submitBlockedReason={blockedReason}
             onFile={chooseFile}
-            summaryMode={summaryMode} onSummaryMode={setSummaryMode}
+            summaryMode={summaryMode} onSummaryMode={chooseSummaryMode}
             // 업로드가 끝난 문서(목록에서 연 요약 전 문서, 요약 실패 후 모델을 바꾼 경우)는 요약(IF-02)만 다시
             // 결과 화면에서 요약 방식만 바꾼 경우도 업로드 없이 요약만 다시
             onSubmit={() => run(docId !== undefined && (job.stage === 'idle' || job.stage === 'error' || job.stage === 'done'))}

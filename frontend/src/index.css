@@ -242,6 +242,15 @@ mark.flash, .page-text.flash { box-shadow: 0 0 0 3px #ffb020 !important; border-
 .doc-table tbody tr { cursor: pointer; }
 .doc-table tbody tr:hover { background: var(--accent-weak); }
 .doc-table .num { text-align: right; width: 80px; }
+.doc-table .act { width: 64px; text-align: right; }
+.doc-table .time { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.doc-table tr.same-upload td { border-top: 0; }
+.doc-table tr:has(+ tr.same-upload) td { border-bottom-color: transparent; }   /* 같은 업로드 행끼리 선 없이 묶음 */
+.btn.danger { color: var(--danger); border-color: #f0c9c6; }
+.btn.danger:hover:not(:disabled) { background: #fdeceb; }
+.mode-tag { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 12px; background: #eef2f7; color: #374151; }
+.mode-tag.sections { background: var(--accent-weak); color: var(--accent); }
+.saved-modes { margin-top: 2px; }
 .doc-table .name { font-weight: 500; }
 .empty-box { margin-top: 14px; padding: 26px; text-align: center; border: 1px dashed var(--line); border-radius: 8px; color: var(--muted); }
 .pagination { display: flex; justify-content: center; align-items: center; gap: 4px; margin-top: 14px; }

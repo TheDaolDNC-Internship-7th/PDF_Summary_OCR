@@ -60,11 +60,11 @@ bench/       모델 선정용 단위 테스트·벤치마크 (backend 가 model_
 |---|---|---|---|
 | documents | id BIGINT IDENTITY | file_name VARCHAR(255), stored_path TEXT UNIQUE, file_size INT >0, file_type ∈ {pdf,image}, page_count INT >0, ocr_used BOOL, ocr_model VARCHAR(100)?, extract_s NUMERIC(8,2)?, created_at TIMESTAMPTZ | created_at DESC, file_name trgm GIN |
 | pages | (document_id, page_no ≥1) | text TEXT ('[종류] 내용' 형식), source ∈ {text_layer, ocr}, blocks JSONB? ([{type, text, bbox 0~1000, rescued}], v0.14) | — |
-| summaries | document_id | overview TEXT, key_points JSONB(array), conclusion TEXT, mode ∈ {default, sections} (v0.15), sections JSONB(array, 기본 `[]`, v0.15), llm ∈ {local, openai} (새 요약은 local 만, openai 는 이전 저장분), llm_model VARCHAR(100), elapsed_s NUMERIC(8,2)?, created_at | — |
-| keywords | (document_id, idx SMALLINT ≥0) | word VARCHAR(100), category VARCHAR(50), pages INTEGER[] | word·category trgm GIN, pages GIN |
+| summaries | (document_id, mode) (v0.22) | overview TEXT, key_points JSONB(array), conclusion TEXT, mode ∈ {default, sections} (v0.15), sections JSONB(array, 기본 `[]`, v0.15), llm ∈ {local, openai} (새 요약은 local 만, openai 는 이전 저장분), llm_model VARCHAR(100), elapsed_s NUMERIC(8,2)?, created_at | — |
+| keywords | (document_id, mode, idx SMALLINT ≥0) (v0.22) | mode ∈ {default, sections} (요약 결과별), word VARCHAR(100), category VARCHAR(50), pages INTEGER[] | word·category trgm GIN, pages GIN |
 | chunks | (document_id, idx ≥0) | page_no INT, text TEXT, model VARCHAR(100), embedding VECTOR(1024) | model, embedding HNSW(cosine) |
 
-documents 1─1..N pages · 1─0..1 summaries(다시 요약하면 덮어씀) · 1─0..N keywords · 1─0..N chunks. 모두 ON DELETE CASCADE.
+documents 1─1..N pages · 1─0..2 summaries(방식마다 1건, 같은 방식으로 다시 요약하면 그 방식만 덮어씀, v0.22) · 1─0..N keywords(요약 결과별) · 1─0..N chunks. 모두 ON DELETE CASCADE.
 원본 파일은 DB 밖 `backend/data/uploads/{uuid}.{확장자}` (stored_path 가 가리킴).
 
 ## 설계 결정
@@ -215,7 +215,7 @@ documents 1─1..N pages · 1─0..1 summaries(다시 요약하면 덮어씀) ·
 - 요약: 구간마다 `{title, summary, key_points[]}` JSON (구간이 `chunk_chars` 보다 길면 조각 메모 후 구간 요약) → 구간 요약을 합쳐 기존 최종 프롬프트로
   개요·핵심 내용·키워드. 즉 기존 6,000자 map-reduce 의 '조각 메모' 자리를 '구간 요약' 이 대신한다. 키워드 쪽 위치 계산은 그대로.
 - 비용: LLM 호출 = 구간 수 + 1 (최대 8 + 1). 화면 제한 시간도 구간별이면 늘림. 설정 `summary.sections.{min_chars, max_sections, key_points}`.
-- 저장: `summaries.mode`, `summaries.sections JSONB` (schema.sql ALTER 자동 적용, 기존 행은 default·`[]`). 다시 요약하면 방식째 덮어씀.
+- 저장: `summaries.mode`, `summaries.sections JSONB` (schema.sql ALTER 자동 적용, 기존 행은 default·`[]`). ~~다시 요약하면 방식째 덮어씀~~ → v0.22 부터 방식마다 따로 보관 (D22).
 - 표시: 요약 화면에 '구간별 요약' (제목 · 쪽 범위 · 2~3문장 · 요점), .txt/.pdf 다운로드에도 포함.
 
 ### D20. 화면 단순화: 로컬 모델만 · 그림 속 글자 항상 읽기 · 넓은 화면 (2026-12-01 사용자 결정)
@@ -229,7 +229,7 @@ documents 1─1..N pages · 1─0..1 summaries(다시 요약하면 덮어씀) ·
 - **넓은 화면**: `.app` 최대 폭(1320px) 제거, 좌우 여백 `clamp(12px, 1.5vw, 28px)`. 미리보기 칸은 직접 조절하지 않았으면 작업 영역 폭의 30%
   (최소 380px) — 큰 모니터에서 미리보기도 커짐. 직접 끌어 조절하면 그 폭을 저장, 막대 더블클릭이면 다시 자동.
 - **결과 후 다시 요약**: 결과가 나오면 요약하기는 비활성이지만, 요약 방식을 결과와 다르게 바꾸면 다시 활성 → 같은 문서를 업로드 없이 IF-02 만 다시 호출
-  (D9 의 '업로드가 끝났으면 요약만 재호출' 과 같은 경로). 다시 요약하면 이전 결과는 덮어씀 (summaries 문서당 1건).
+  (D9 의 '업로드가 끝났으면 요약만 재호출' 과 같은 경로). ~~다시 요약하면 이전 결과는 덮어씀 (summaries 문서당 1건).~~ → v0.22: 다른 방식 결과는 남고, 이미 저장된 방식으로 바꾸면 다시 요약 없이 그 결과를 보여 줌 (D22).
 ### D21. Office(docx/xlsx/pptx·doc/xls/ppt)는 LibreOffice 로 PDF 변환해 기존 경로로 처리 (2026-12-01, sub-office-to-pdf 통합)
 - D13(HWP)과 같은 구조: 업로드 검증 → `office.to_pdf` (soffice `--headless --convert-to pdf`, 변환마다 임시 사용자 프로필) → PDF 추출 경로.
   변환 실패·시간 초과(`office.timeout_s`, 기본 180초)는 MSG-03. 원본 + 변환본 사이드카 `<uuid>.pdf`, DB `file_type='office'` (schema.sql 제약 자동 갱신).
@@ -246,6 +246,20 @@ documents 1─1..N pages · 1─0..1 summaries(다시 요약하면 덮어씀) ·
 - **표 탐색 격리**: PyMuPDF `find_tables()` 가 LibreOffice 변환본 일부에서 세그폴트를 냄(실측) → 벡터 선이 있는 쪽만 자식 프로세스
   (`services/_tables_child.py`)에서 실행, 죽거나 60초 넘으면 표 없이 진행. 모든 PDF 에 적용되므로 선이 있는 쪽마다 프로세스 1개 + PDF 전체 직렬화 비용이 생김
   (큰 문서 추출 시간 실측 필요).
+### D22. 요약 결과는 방식(기본·구간별)마다 따로 보관, 결과별 삭제 (2026-12-02 사용자 요청)
+- 문제: 문서당 요약 1건이라 방식을 바꿔 다시 요약하면 이전 방식의 결과(와 키워드)가 덮어써짐.
+- 저장: `summaries` 기본키 `(document_id, mode)`, `keywords` 기본키 `(document_id, mode, idx)` — 같은 방식으로 다시 요약할 때만 그 방식을 교체.
+  이전 DB 는 시작할 때 schema.sql 이 바꿈 (기본키가 아직 `(document_id)` 일 때만): 기존 키워드에 그 문서 요약의 방식을 붙여 결과를 잃지 않음.
+- 조회: IF-04·IF-05 에 `?mode=` (생략하면 가장 최근 결과), IF-04 응답 `modes` = 저장된 방식들. 유사 문서 검색의 키워드는 문서의 가장 최근 결과 기준.
+- 목록(IF-03): 행 = 요약 결과(문서 × 방식), 요약 전 문서는 `mode=null` 한 행. 검색어는 문서명 또는 그 결과의 키워드·분류.
+  **같은 업로드의 결과끼리 붙여** 정렬(문서의 가장 최근 활동 순 → 그 안에서 최근 결과 순) — 같은 파일을 여러 번 올리면 문서가 따로라
+  이름만으로는 구분이 안 되므로, 화면은 업로드 시각 열과 '└ 같은 업로드' 표시로 묶는다. 행에 `result_count`·`doc_modes`(삭제 확인 문구용).
+- 화면: 결과에서 요약 방식 라디오를 이미 저장된 방식으로 바꾸면 다시 요약하지 않고 그 결과를 불러옴. 저장 안 된 방식이면 요약하기가 켜짐 (D20 다시 요약).
+- 삭제: `DELETE /api/documents/{id}?mode=` — 그 결과(요약·키워드)만 지우고, **문서의 마지막 결과면 문서까지** (원문·색인 CASCADE +
+  업로드 원본·HWP/Office 변환 PDF 파일). `mode` 생략 = 문서 전체 (요약 전 문서). 파일은 업로드 폴더 안의 것만 지우고, 실패해도 DB 삭제는 유지.
+  목록에서 확인 창 → 업로드 시각과 함께, 남는 결과(이 업로드에 '기본' 결과가 남음) 또는 '업로드한 파일도 함께 지워짐 · 같은 이름의 다른 업로드는 영향 없음' 안내.
+  보고 있던 결과를 지우면 요약하기 첫 화면으로.
+- 이유: 용량 관리(사용자 요청) — 결과가 하나도 없는 문서의 파일·원문·임베딩을 남겨 둘 이유가 없음. 결과가 남아 있으면 원문이 필요하므로 유지.
 
 ## 측정 결과 — llama.cpp (M1 Pro 16GB, llama.cpp build 12774, 합성 샘플)
 
