@@ -56,16 +56,18 @@ CREATE TABLE IF NOT EXISTS pages (
 -- v0.14: 이전 DB 에 blocks 열 추가 (이미 있으면 무동작)
 ALTER TABLE pages ADD COLUMN IF NOT EXISTS blocks JSONB;
 
--- 3.3 summaries: 요약 (FR-06·07) — 문서당 최대 1건, 다시 요약하면 덮어씀
+-- 3.3 summaries: 요약 (FR-06·07) — 문서·요약 방식마다 1건 (v0.22: 기본·구간별을 따로 보관, 같은 방식으로 다시 요약하면 그 방식만 덮어씀)
 CREATE TABLE IF NOT EXISTS summaries (
-    document_id BIGINT       PRIMARY KEY REFERENCES documents (id) ON DELETE CASCADE,
+    document_id BIGINT       NOT NULL REFERENCES documents (id) ON DELETE CASCADE,
+    mode        VARCHAR(10)  NOT NULL DEFAULT 'default' CHECK (mode IN ('default', 'sections')),
     overview    TEXT         NOT NULL,
     key_points  JSONB        NOT NULL CHECK (jsonb_typeof(key_points) = 'array'),
     conclusion  TEXT         NOT NULL,
     llm         VARCHAR(10)  NOT NULL CHECK (llm IN ('local', 'openai')),   -- 새 요약은 local 만 (openai 는 v0.15 이전 저장분 호환)
     llm_model   VARCHAR(100) NOT NULL,
     elapsed_s   NUMERIC(8,2),
-    created_at  TIMESTAMPTZ  NOT NULL DEFAULT now()
+    created_at  TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    PRIMARY KEY (document_id, mode)
 );
 
 -- v0.15: 요약 방식(기본/구간별)과 구간별 요약 (이미 있으면 무동작)
@@ -74,15 +76,39 @@ ALTER TABLE summaries ADD COLUMN IF NOT EXISTS mode VARCHAR(10) NOT NULL DEFAULT
 ALTER TABLE summaries ADD COLUMN IF NOT EXISTS sections JSONB NOT NULL DEFAULT '[]'
     CHECK (jsonb_typeof(sections) = 'array');               -- [{title, page_from, page_to, summary, key_points[]}]
 
--- 3.4 keywords: 키워드 (FR-05·08) — idx 는 화면 표시 순서
+-- 3.4 keywords: 키워드 (FR-05·08) — 요약 결과(문서·방식)마다, idx 는 화면 표시 순서
 CREATE TABLE IF NOT EXISTS keywords (
     document_id BIGINT       NOT NULL REFERENCES documents (id) ON DELETE CASCADE,
+    mode        VARCHAR(10)  NOT NULL DEFAULT 'default' CHECK (mode IN ('default', 'sections')),
     idx         SMALLINT     NOT NULL CHECK (idx >= 0),
     word        VARCHAR(100) NOT NULL,
     category    VARCHAR(50)  NOT NULL,
     pages       INTEGER[]    NOT NULL DEFAULT '{}',          -- 백엔드가 원문에서 찾은 등장 쪽
-    PRIMARY KEY (document_id, idx)
+    PRIMARY KEY (document_id, mode, idx)
 );
+-- v0.22: 이전 DB(문서당 요약 1건)를 방식별 보관으로 바꿈. 기존 키워드는 그 문서 요약의 방식으로 붙인다.
+--        summaries 의 기본키가 아직 (document_id) 일 때만 실행되므로 다시 실행해도 아무 일 없음.
+ALTER TABLE keywords ADD COLUMN IF NOT EXISTS mode VARCHAR(10) NOT NULL DEFAULT 'default'
+    CHECK (mode IN ('default', 'sections'));
+DO $$
+DECLARE
+    pk_s TEXT;
+    pk_k TEXT;
+BEGIN
+    SELECT conname INTO pk_s FROM pg_constraint
+     WHERE conrelid = 'summaries'::regclass AND contype = 'p' AND pg_get_constraintdef(oid) = 'PRIMARY KEY (document_id)';
+    IF pk_s IS NOT NULL THEN
+        UPDATE keywords k SET mode = s.mode FROM summaries s WHERE s.document_id = k.document_id;
+        EXECUTE format('ALTER TABLE summaries DROP CONSTRAINT %I', pk_s);
+        ALTER TABLE summaries ADD PRIMARY KEY (document_id, mode);
+    END IF;
+    SELECT conname INTO pk_k FROM pg_constraint
+     WHERE conrelid = 'keywords'::regclass AND contype = 'p' AND pg_get_constraintdef(oid) = 'PRIMARY KEY (document_id, idx)';
+    IF pk_k IS NOT NULL THEN
+        EXECUTE format('ALTER TABLE keywords DROP CONSTRAINT %I', pk_k);
+        ALTER TABLE keywords ADD PRIMARY KEY (document_id, mode, idx);
+    END IF;
+END $$;
 CREATE INDEX IF NOT EXISTS ix_keywords_word_trgm ON keywords USING gin (word gin_trgm_ops);
 CREATE INDEX IF NOT EXISTS ix_keywords_category_trgm ON keywords USING gin (category gin_trgm_ops);
 CREATE INDEX IF NOT EXISTS ix_keywords_pages ON keywords USING gin (pages);

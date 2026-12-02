@@ -1,7 +1,7 @@
 """PostgreSQL 16 + pgvector 저장소 (FR-12). 드라이버 psycopg 3 + 연결 풀.
 
 스키마: backend/schema.sql (물리 ERD 그대로). 시작할 때 자동 적용(IF NOT EXISTS).
-  documents 1─N pages · 1─0..1 summaries · 1─0..N keywords · 1─0..N chunks (ON DELETE CASCADE)
+  documents 1─N pages · 1─0..2 summaries(방식별: default·sections) · 1─0..N keywords(요약 결과별) · 1─0..N chunks (ON DELETE CASCADE)
 검색: 목록(IF-03) = ILIKE + pg_trgm GIN, 유사 문서(IF-06) = pgvector 코사인 거리(<=>) + HNSW.
 접속 정보: .env 의 DATABASE_URL (NFR-05).
 """
@@ -123,70 +123,132 @@ def get_pages(doc_id: int) -> list[dict]:
                          (doc_id,)).fetchall()
 
 
-# ---------------------------------------------------------------- summary
+# ---------------------------------------------------------------- summary (요약 결과 = 문서 × 요약 방식)
+MODES = ("default", "sections")
+
+
 def save_summary(doc_id: int, summary: dict, keywords: list[dict], llm: str, llm_model: str, elapsed_s: float):
-    """요약 + 키워드를 한 트랜잭션으로 교체 (다시 요약하면 덮어씀)."""
+    """요약 + 키워드를 한 트랜잭션으로 저장. 같은 방식의 이전 결과만 교체하고 다른 방식의 결과는 그대로 둔다 (v0.22)."""
+    mode = summary.get("mode", "default")
     with _conn() as c:
         c.execute(
             "INSERT INTO summaries (document_id, overview, key_points, conclusion, mode, sections, llm, llm_model, elapsed_s)"
             " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)"
-            " ON CONFLICT (document_id) DO UPDATE SET overview = EXCLUDED.overview, key_points = EXCLUDED.key_points,"
-            " conclusion = EXCLUDED.conclusion, mode = EXCLUDED.mode, sections = EXCLUDED.sections,"
+            " ON CONFLICT (document_id, mode) DO UPDATE SET overview = EXCLUDED.overview, key_points = EXCLUDED.key_points,"
+            " conclusion = EXCLUDED.conclusion, sections = EXCLUDED.sections,"
             " llm = EXCLUDED.llm, llm_model = EXCLUDED.llm_model, elapsed_s = EXCLUDED.elapsed_s, created_at = now()",
             (doc_id, summary["overview"], Jsonb(summary["key_points"]), summary["conclusion"],
-             summary.get("mode", "default"), Jsonb(summary.get("sections") or []), llm, _cut(llm_model, 100), elapsed_s))
-        c.execute("DELETE FROM keywords WHERE document_id = %s", (doc_id,))
+             mode, Jsonb(summary.get("sections") or []), llm, _cut(llm_model, 100), elapsed_s))
+        c.execute("DELETE FROM keywords WHERE document_id = %s AND mode = %s", (doc_id, mode))
         with c.cursor() as cur:
-            cur.executemany("INSERT INTO keywords (document_id, idx, word, category, pages) VALUES (%s,%s,%s,%s,%s)",
-                            [(doc_id, i, _cut(k["word"], 100), _cut(k["category"], 50), list(k["pages"]))
+            cur.executemany("INSERT INTO keywords (document_id, mode, idx, word, category, pages) VALUES (%s,%s,%s,%s,%s,%s)",
+                            [(doc_id, mode, i, _cut(k["word"], 100), _cut(k["category"], 50), list(k["pages"]))
                              for i, k in enumerate(keywords)])
 
 
-def get_summary(doc_id: int) -> dict | None:
+def get_summary(doc_id: int, mode: str | None = None) -> dict | None:
+    """그 방식의 요약. mode 가 없으면 가장 최근 요약."""
     with _conn() as c:
-        row = c.execute("SELECT * FROM summaries WHERE document_id = %s", (doc_id,)).fetchone()
+        if mode:
+            row = c.execute("SELECT * FROM summaries WHERE document_id = %s AND mode = %s", (doc_id, mode)).fetchone()
+        else:
+            row = c.execute("SELECT * FROM summaries WHERE document_id = %s ORDER BY created_at DESC, mode LIMIT 1",
+                            (doc_id,)).fetchone()
     if not row:
         return None
     return {**row, "created_at": _ts(row["created_at"]), "elapsed_s": _num(row["elapsed_s"])}
 
 
-def get_keywords(doc_id: int) -> list[dict]:
+def summary_modes(doc_id: int) -> list[str]:
+    """이 문서에 저장된 요약 방식들 (기본 → 구간별 순)."""
     with _conn() as c:
-        return c.execute("SELECT word, category, pages FROM keywords WHERE document_id = %s ORDER BY idx",
-                         (doc_id,)).fetchall()
+        rows = c.execute("SELECT mode FROM summaries WHERE document_id = %s", (doc_id,)).fetchall()
+    have = {r["mode"] for r in rows}
+    return [m for m in MODES if m in have]
+
+
+def get_keywords(doc_id: int, mode: str) -> list[dict]:
+    with _conn() as c:
+        return c.execute("SELECT word, category, pages FROM keywords WHERE document_id = %s AND mode = %s ORDER BY idx",
+                         (doc_id, mode)).fetchall()
 
 
 def keywords_for(doc_ids: list[int]) -> dict[int, list[str]]:
-    """여러 문서의 키워드 단어를 한 번에 (목록 화면용)."""
+    """여러 문서의 키워드 단어를 한 번에 — 문서마다 가장 최근 요약 결과의 키워드 (유사 문서 검색 화면용)."""
     if not doc_ids:
         return {}
     with _conn() as c:
-        rows = c.execute("SELECT document_id, array_agg(word ORDER BY idx) AS words FROM keywords"
-                         " WHERE document_id = ANY(%s) GROUP BY document_id", (doc_ids,)).fetchall()
+        rows = c.execute(
+            "SELECT k.document_id, array_agg(k.word ORDER BY k.idx) AS words FROM keywords k"
+            " JOIN (SELECT DISTINCT ON (document_id) document_id, mode FROM summaries WHERE document_id = ANY(%s)"
+            "       ORDER BY document_id, created_at DESC, mode) s ON s.document_id = k.document_id AND s.mode = k.mode"
+            " GROUP BY k.document_id", (doc_ids,)).fetchall()
     return {r["document_id"]: r["words"] for r in rows}
 
 
-def summarized_ids(doc_ids: list[int]) -> set[int]:
-    if not doc_ids:
-        return set()
+def keywords_for_results(pairs: list[tuple[int, str]]) -> dict[tuple[int, str], list[str]]:
+    """(문서, 방식) 요약 결과들의 키워드 단어를 한 번에 (목록 화면용)."""
+    if not pairs:
+        return {}
+    ids = [d for d, _ in pairs]
+    modes = [m for _, m in pairs]
     with _conn() as c:
-        rows = c.execute("SELECT document_id FROM summaries WHERE document_id = ANY(%s)", (doc_ids,)).fetchall()
-    return {r["document_id"] for r in rows}
+        rows = c.execute(
+            "SELECT k.document_id, k.mode, array_agg(k.word ORDER BY k.idx) AS words FROM keywords k"
+            " JOIN unnest(%s::bigint[], %s::varchar[]) AS r(document_id, mode)"
+            "   ON r.document_id = k.document_id AND r.mode = k.mode"
+            " GROUP BY k.document_id, k.mode", (ids, modes)).fetchall()
+    return {(r["document_id"], r["mode"]): r["words"] for r in rows}
 
 
 # ---------------------------------------------------------------- 목록·검색 (IF-03)
 def list_documents(q: str | None, page: int, size: int) -> tuple[list[dict], int]:
+    """목록 행 = 요약 결과(문서 × 방식). 요약 전 문서는 mode 가 None 인 행 하나.
+    같은 업로드(문서)의 결과끼리 붙여 보여 준다: 문서의 가장 최근 활동 순 → 그 안에서 최근 결과 순.
+    (같은 파일을 여러 번 올리면 문서가 따로라, 붙어 있지 않으면 어느 행이 같은 업로드인지 알 수 없음 — v0.22 사용자 보고)
+    검색어는 문서명, 또는 그 결과의 키워드·분류와 부분 일치."""
     where, args = "", []
     if q and q.strip():
         pat = like_pattern(q.strip())
         where = ("WHERE d.file_name ILIKE %s OR EXISTS (SELECT 1 FROM keywords k "
-                 "WHERE k.document_id = d.id AND (k.word ILIKE %s OR k.category ILIKE %s))")
+                 "WHERE k.document_id = d.id AND k.mode = s.mode AND (k.word ILIKE %s OR k.category ILIKE %s))")
         args = [pat, pat, pat]
+    base = f"FROM documents d LEFT JOIN summaries s ON s.document_id = d.id {where}"
     with _conn() as c:
-        total = c.execute(f"SELECT COUNT(*) AS n FROM documents d {where}", args).fetchone()["n"]
-        rows = c.execute(f"SELECT d.* FROM documents d {where} ORDER BY d.created_at DESC, d.id DESC"
-                         " LIMIT %s OFFSET %s", [*args, size, (page - 1) * size]).fetchall()
-    return [_doc(r) for r in rows], total
+        total = c.execute(f"SELECT COUNT(*) AS n {base}", args).fetchone()["n"]
+        rows = c.execute(
+            f"SELECT d.*, s.mode AS summary_mode, s.created_at AS summarized_at,"
+            f" (SELECT COUNT(*) FROM summaries x WHERE x.document_id = d.id) AS result_count,"
+            f" ARRAY(SELECT x.mode FROM summaries x WHERE x.document_id = d.id ORDER BY x.mode) AS doc_modes {base}"
+            " ORDER BY COALESCE((SELECT MAX(x.created_at) FROM summaries x WHERE x.document_id = d.id), d.created_at) DESC,"
+            " d.id DESC, s.created_at DESC NULLS LAST, s.mode"
+            " LIMIT %s OFFSET %s", [*args, size, (page - 1) * size]).fetchall()
+    out = []
+    for r in rows:
+        r = _doc(r)
+        r["summarized_at"] = _ts(r["summarized_at"]) if r["summarized_at"] is not None else None
+        out.append(r)
+    return out, total
+
+
+# ---------------------------------------------------------------- 삭제
+def delete_result(doc_id: int, mode: str | None) -> dict | None:
+    """요약 결과 하나(mode) 또는 문서 전체(mode=None)를 지운다. 문서의 마지막 결과를 지우면 문서도 지운다.
+    문서를 지웠으면 그 문서 행(파일 경로 정리용)을, 결과만 지웠으면 None 을 돌려준다. 없으면 KeyError."""
+    with _conn() as c:
+        doc = c.execute("SELECT * FROM documents WHERE id = %s FOR UPDATE", (doc_id,)).fetchone()
+        if doc is None:
+            raise KeyError(f"document {doc_id}")
+        if mode is not None:
+            n = c.execute("DELETE FROM summaries WHERE document_id = %s AND mode = %s", (doc_id, mode)).rowcount
+            if n == 0:
+                raise KeyError(f"summary {doc_id}/{mode}")
+            c.execute("DELETE FROM keywords WHERE document_id = %s AND mode = %s", (doc_id, mode))
+            left = c.execute("SELECT COUNT(*) AS n FROM summaries WHERE document_id = %s", (doc_id,)).fetchone()["n"]
+            if left:
+                return None
+        c.execute("DELETE FROM documents WHERE id = %s", (doc_id,))   # pages·summaries·keywords·chunks 는 CASCADE
+        return _doc(doc)
 
 
 def documents_by_ids(ids: list[int]) -> dict[int, dict]:

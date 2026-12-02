@@ -89,19 +89,30 @@ class DocumentInfo(BaseModel):
 class DocumentDetail(DocumentInfo):              # IF-04
     text: str
     pages: list[PageText]
-    summary: Summary | None
+    summary: Summary | None                      # 요청한 방식(?mode=)의 결과, 없으면 가장 최근 결과
+    modes: list[SummaryMode] = []                # 이 문서에 저장된 요약 방식들 (v0.22: 방식마다 따로 보관)
     keywords: list[Keyword]
     llm: str | None
     llm_model: str | None
 
 
-class ListItem(BaseModel):
+class ListItem(BaseModel):                       # 행 = 요약 결과 (문서 × 요약 방식), 요약 전 문서는 mode=None 한 행
     document_id: int
     file_name: str
-    created_at: str
+    created_at: str                              # 업로드 시각
     page_count: int
     keywords: list[str]
     summarized: bool
+    mode: SummaryMode | None = None              # 이 행의 요약 방식
+    summarized_at: str | None = None             # 이 결과를 만든 시각
+    result_count: int = 0                        # 이 문서에 저장된 요약 결과 수 (삭제 안내용: 1이면 파일까지 지워짐)
+    doc_modes: list[SummaryMode] = []            # 이 문서(업로드)에 저장된 요약 방식들 — 삭제하면 무엇이 남는지 안내
+
+
+class DeleteResponse(BaseModel):                 # 결과 삭제
+    document_id: int
+    mode: SummaryMode | None
+    document_deleted: bool                       # 마지막 결과(또는 문서 전체)를 지워 업로드 파일·원문·색인까지 지웠는지
 
 
 class ListResponse(BaseModel):                   # IF-03

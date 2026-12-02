@@ -112,9 +112,10 @@ def test_section_summary_mode(make_client, digital_pdf):
         txt = c.get(f"/api/documents/{doc}/download?format=txt").content.decode("utf-8-sig")
         assert "■ 구간별 요약" in txt and s["sections"][0]["title"] in txt
         assert c.get(f"/api/documents/{doc}/download?format=pdf").status_code == 200
-        # 다시 기본 방식으로 요약하면 구간 요약은 지워진다
+        # 기본 방식으로 다시 요약해도 구간별 결과는 따로 남는다 (v0.22)
         d = c.post(f"/api/documents/{doc}/summary", json={}).json()["summary"]
         assert d["mode"] == "default" and d["sections"] == []
+        assert c.get(f"/api/documents/{doc}", params={"mode": "sections"}).json()["summary"] == s
 
 
 def test_section_mode_on_short_document_gives_overall_only(client, digital_pdf):
