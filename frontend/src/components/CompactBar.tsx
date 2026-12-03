@@ -25,16 +25,16 @@ export function CompactBar(p: Props) {
   const onDrop = (e: DragEvent) => {
     e.preventDefault()
     setDrag(false)
-    if (p.busy) return
     const f = e.dataTransfer.files?.[0]
     if (f) p.onFile(f)
   }
-  const changeTitle = p.busy ? '처리 중에는 바꿀 수 없습니다' : '다른 파일로 바꾸기'
+  // 처리 중에도 다른 파일을 올릴 수 있다 — 진행 중인 작업은 서버 대기열에서 계속 (헤더 알약·완료 알림)
+  const changeTitle = p.busy ? '다른 파일 올리기 (진행 중인 작업은 계속됩니다)' : '다른 파일로 바꾸기'
   return (
     <div className="compact-wrap">
       <div
         className={`compact-pill${drag ? ' drag' : ''}`}
-        onDragOver={(e) => { e.preventDefault(); if (!p.busy) setDrag(true) }}
+        onDragOver={(e) => { e.preventDefault(); setDrag(true) }}
         onDragLeave={() => setDrag(false)}
         onDrop={onDrop}
       >
@@ -60,7 +60,6 @@ export function CompactBar(p: Props) {
       <button
         type="button"
         className="compact-change"
-        disabled={!p.file || p.busy}
         onClick={open}
         title={changeTitle}
         aria-label={changeTitle}

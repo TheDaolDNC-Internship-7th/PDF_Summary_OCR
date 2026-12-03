@@ -246,10 +246,15 @@ export default function App() {
         setJob({ stage: 'uploading', uploadPct: 0, startedAt })
         const up = await api.upload(srcFile, {
           timeoutMs: (timeoutS * Math.max(1, preview.pages) + 60) * 1000,
-          onProgress: (pct) => setJob((j) => (j.stage === 'uploading' ? { ...j, uploadPct: pct } : j)),
-          onUploaded: () => setJob((j) => (j.stage === 'uploading' ? { ...j, stage: 'extracting' } : j)),
-          onExtractProgress: (p) => setJob((j) => (j.stage === 'uploading' || j.stage === 'extracting'
-            ? { ...j, stage: 'extracting', progress: p } : j)),
+          // 이 실행이 아직 화면 주인일 때만 진행을 그린다 — 처리 중에 다른 파일을 올리면(대기열) 예전 업로드의
+          // 진행(예: 쪽 8/10)이 새 파일 화면에 섞여 들어가던 것 방지
+          onProgress: (pct) => { if (request === savedRequest.current) setJob((j) => (j.stage === 'uploading' ? { ...j, uploadPct: pct } : j)) },
+          onUploaded: () => { if (request === savedRequest.current) setJob((j) => (j.stage === 'uploading' ? { ...j, stage: 'extracting' } : j)) },
+          onExtractProgress: (p) => {
+            if (request === savedRequest.current) {
+              setJob((j) => (j.stage === 'uploading' || j.stage === 'extracting' ? { ...j, stage: 'extracting', progress: p } : j))
+            }
+          },
         })
         docId = up.document_id
         if (isHwp(srcFile) || isOffice(srcFile)) {           // 변환 PDF 로 미리보기 교체 (실패해도 요약은 계속)
@@ -286,10 +291,11 @@ export default function App() {
     }
   }
 
-  /** 제목 클릭 → 홈(요약하기 첫 화면). 처리 중이면 진행 상태를 잃지 않게 탭만 이동 */
+  /** 제목 클릭 → 홈(요약하기 첫 화면). 처리 중이어도 첫 화면으로 — 진행 중인 작업은 서버 대기열에서 계속되고
+   *  헤더 알약·완료 알림으로 보인다 (화면만 떠남: run 은 request 가 바뀌어 이후 화면을 건드리지 않음) */
   const goHome = () => {
     setTab('upload')
-    if (!busy) reset()
+    reset()
   }
 
   const reset = () => {
@@ -302,11 +308,8 @@ export default function App() {
 
   /** 문서 목록에서 열기: 진행중 작업이면 그 UI를 이어보고, 아니면 저장된 결과를 불러온다. */
   const openSaved = async (id: number, name: string, mode?: SummaryMode | null) => {
-    // 같은 파일을 올리거나 추출하는 중이면 끊지 않고 요약하기 화면으로 (진행 표시·알약 유지)
-    if ((job.stage === 'uploading' || job.stage === 'extracting') && file && file.name === name) {
-      setTab('upload')
-      return
-    }
+    // (예전엔 '같은 이름의 파일을 올리는 중' 이면 저장된 결과 대신 진행 화면을 보였다 — 이름만 같은 예전 문서도 납치돼서 제거.
+    //  올리는 중인 새 문서는 아직 문서 번호가 없어 목록에서는 작업 행(onOpenJob)으로만 열린다)
     // 소켓에 잡힌 진행중 작업이 있으면 즉시 이어보기. 저장된 결과 행(mode 있음)을 눌렀는데
     // 그 방식의 진행중 작업이 없으면 저장된 결과를 보여준다 (다른 방식 진행중으로 납치 금지)
     const live = findActiveJob(liveJobs, id, mode)
@@ -563,7 +566,7 @@ export default function App() {
         jobPill={pillJobs.length > 0
           ? <JobPill jobs={pillJobs} totalActive={Math.max(shownTotal, pillJobs.length)} connected={jobsConnected} onOpen={openJob} />
           : undefined}
-        homeTitle={busy ? '처리 중에는 요약하기 화면으로 이동만 합니다' : '처음 화면으로'}
+        homeTitle={busy ? '처음 화면으로 (진행 중인 작업은 계속됩니다)' : '처음 화면으로'}
         center={tab === 'upload' && showWorkspace ? (
           <CompactBar
             file={file} accept={allowed.join(',')}

@@ -94,7 +94,7 @@ export function Processing({ stage, uploadPct, extractKind, startedAt, progress,
       {waiting && (
         <div className="muted small">다른 파일 작업이 끝나면 자동으로 시작합니다. 잠시만 기다려 주세요.</div>
       )}
-      <div className="muted small">처리 중에는 파일·요약 방식 선택과 시작하기를 쓸 수 없습니다.</div>
+      <div className="muted small">다른 파일을 올리거나 목록을 봐도 이 작업은 계속됩니다. 끝나면 알려 드립니다 (위쪽 작업 알약).</div>
     </div>
   )
 }

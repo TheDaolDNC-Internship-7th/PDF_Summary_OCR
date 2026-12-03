@@ -12,7 +12,7 @@ interface Props {
   fileError: string | null
   accept: string[]
   maxMb: number
-  busy: boolean                         // 처리 중이면 파일·요약 방식·시작하기 잠금 (SCR-02 기능 3)
+  busy: boolean                         // 처리 중이면 요약 방식·시작하기 잠금. 파일은 고를 수 있음 (대기열이 있어 다른 파일을 올려도 됨)
   canSubmit: boolean
   submitBlockedReason: string | null
   onFile: (f: File) => void
@@ -23,7 +23,6 @@ interface Props {
   compact?: boolean                       // 시작 후: 큰 화면을 접어 한 줄 바로
 }
 
-const BUSY = '처리 중에는 바꿀 수 없습니다'
 const IMG = ['.png', '.jpg', '.jpeg', '.tif', '.tiff']
 const HWP = ['.hwp', '.hwpx']
 const OFFICE = ['.docx', '.xlsx', '.pptx', '.doc', '.xls', '.ppt']
@@ -70,26 +69,25 @@ export function UploadCard(p: Props) {
   const onDrop = (e: DragEvent) => {
     e.preventDefault()
     setDrag(false)
-    if (p.busy) return
     const f = e.dataTransfer.files?.[0]
     if (f) p.onFile(f)
   }
   return (
     <section
       className={`card upload-card${drag ? ' drag' : ''}${p.compact ? ' compact' : ''}`}
-      onDragOver={(e) => { e.preventDefault(); if (!p.busy) setDrag(true) }}
+      onDragOver={(e) => { e.preventDefault(); setDrag(true) }}
       onDragLeave={() => setDrag(false)}
       onDrop={onDrop}
     >
       <div
         className="dropzone"
-        onClick={p.file || p.busy ? undefined : open}
+        onClick={p.file ? undefined : open}
         onKeyDown={p.file ? undefined : (e) => {
-          if (p.busy || e.target !== e.currentTarget) return
+          if (e.target !== e.currentTarget) return
           if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open() }
         }}
         role={p.file ? undefined : 'button' as const}
-        tabIndex={p.file || p.busy ? undefined : 0}
+        tabIndex={p.file ? undefined : 0}
         aria-label={p.file ? undefined : '파일 선택: 클릭하거나 끌어다 놓으세요'}
       >
         <div className="dropzone-lead">
@@ -101,8 +99,8 @@ export function UploadCard(p: Props) {
               <div className="file-info" title={p.file.name}>
                 <span className="file-name">{p.file.name}</span>
                 <span className="muted small">{formatSize(p.file.size)}</span>
-                <button type="button" className="btn sm" disabled={p.busy} onClick={() => open()}
-                  title={p.busy ? BUSY : '다른 파일로 바꾸기'}>변경하기</button>
+                <button type="button" className="btn sm" onClick={() => open()}
+                  title={p.busy ? '다른 파일 올리기 (진행 중인 작업은 계속됩니다)' : '다른 파일로 바꾸기'}>변경하기</button>
               </div>
               <div className="go-row">
                 <SegToggle options={SUMMARY_MODE_OPTIONS} value={p.summaryMode} disabled={p.busy} onChange={(v) => p.onSummaryMode(v as SummaryMode)} />
