@@ -14,7 +14,7 @@
 | 모델 서빙 | **llama.cpp `llama-server`** (백엔드가 자동 기동/종료), GGUF. 외부 AI API 는 쓰지 않음 (v0.16 ChatGPT 제거) | D6, D7, D20 |
 | OCR 모델 | 1순위 Unlimited-OCR-2 Q6_K (패치 llama.cpp b11913) → 없으면 Gemma 4 E2B 비전 | 후보 (최종 선정 전) |
 | 그림 읽기 모델 | **Surya 2.5 Q8_0** (`ai.figure`, Datalab, `--special`) — OCR 이 비워 둔 그래프·인포그래픽 블록과 본문 쪽의 그림 영역(기본 켬)을 조각마다 1회 판독. 가중치 라이선스 확인 필요 | D17 (D15 의 Gemma 대체) |
-| 임베딩 모델 | bge-m3 Q8_0 (1024차원) — **유사 문서 검색(FR-14)** 용 | 후보 |
+| 임베딩 모델 | bge-m3 Q8_0 (1024차원) — **유사 문서 검색(FR-14)** 용. 서버 한도 `-ub/-b 2048` (기본 512 로는 표 많은 청크가 거절됨, v0.26) | 후보, D23 |
 | 요약 LLM | Gemma 4 E2B-it UD-Q4_K_XL (thinking 끔) — 로컬 모델만 | 후보, D20 |
 | 모델 벤치 | `bench/` — uv, pytest, Streamlit, plotly, PyMuPDF, huggingface_hub | 구현 완료 (`BENCH_GUIDE.md`) |
 | 실행 환경 | 요구사항 NFR-03: **Windows 10, GPU 없음(CPU), RAM 16GB**. 개발: M1 Pro 16GB, GTX 1060 3GB | CPU 전용은 `extra_args: ["-ngl","0"]` |
@@ -58,7 +58,7 @@ bench/       모델 선정용 단위 테스트·벤치마크 (backend 가 model_
 
 | 테이블 | PK | 주요 컬럼 (타입·제약) | 인덱스 |
 |---|---|---|---|
-| documents | id BIGINT IDENTITY | file_name VARCHAR(255), stored_path TEXT UNIQUE, file_size INT >0, file_type ∈ {pdf,image}, page_count INT >0, ocr_used BOOL, ocr_model VARCHAR(100)?, extract_s NUMERIC(8,2)?, created_at TIMESTAMPTZ | created_at DESC, file_name trgm GIN |
+| documents | id BIGINT IDENTITY | file_name VARCHAR(255), stored_path TEXT UNIQUE, file_size INT >0, file_type ∈ {pdf,image}, page_count INT >0, ocr_used BOOL, ocr_model VARCHAR(100)?, extract_s NUMERIC(8,2)?, created_at TIMESTAMPTZ, index_status ∈ {pending, ok, failed}? · index_error VARCHAR(300)? · indexed_at? (v0.26 유사 검색 색인 결과) | created_at DESC, file_name trgm GIN |
 | pages | (document_id, page_no ≥1) | text TEXT ('[종류] 내용' 형식), source ∈ {text_layer, ocr}, blocks JSONB? ([{type, text, bbox 0~1000, rescued}], v0.14) | — |
 | summaries | (document_id, mode) (v0.22) | overview TEXT, key_points JSONB(array), conclusion TEXT, mode ∈ {default, sections} (v0.15), sections JSONB(array, 기본 `[]`, v0.15), llm ∈ {local, openai} (새 요약은 local 만, openai 는 이전 저장분), llm_model VARCHAR(100), elapsed_s NUMERIC(8,2)?, created_at | — |
 | keywords | (document_id, mode, idx SMALLINT ≥0) (v0.22) | mode ∈ {default, sections} (요약 결과별), word VARCHAR(100), category VARCHAR(50), pages INTEGER[] | word·category trgm GIN, pages GIN |
@@ -260,8 +260,16 @@ documents 1─1..N pages · 1─0..2 summaries(방식마다 1건, 같은 방식�
   목록에서 확인 창 → 업로드 시각과 함께, 남는 결과(이 업로드에 '기본' 결과가 남음) 또는 '업로드한 파일도 함께 지워짐 · 같은 이름의 다른 업로드는 영향 없음' 안내.
   보고 있던 결과를 지우면 요약하기 첫 화면으로.
 - 이유: 용량 관리(사용자 요청) — 결과가 하나도 없는 문서의 파일·원문·임베딩을 남겨 둘 이유가 없음. 결과가 남아 있으면 원문이 필요하므로 유지.
+### D23. 유사 검색 색인 실패를 막고 화면에 드러낸다 (2026-12-02, 분석 보고서 기반)
+- 원인: 청크는 글자 수(800자), 임베딩 서버 한도는 토큰 수(기본 `-ub 512`). 인코더 임베딩은 입력 하나를 한 번에 처리해야 해서 넘치면 거절.
+  → 임베딩 서버만 `-ub 2048 -b 2048` (설정 `ai.embedding.args`). 청크 크기를 줄이지 않은 이유: 검색 품질·기존 색인과의 일관성.
+- 안전망: 묶음 실패 → 하나씩, '너무 길다' → 경계에서 반으로 나눠 재귀(최소 40자, 깊이 8). 한 청크 때문에 문서 전체가 빠지지 않게.
+  모델 없음(AIUnavailable)·시간 초과는 재시도하지 않음. 응답 개수·차원 오류(v0.25)도 즉시 실패.
+- 상태: 문서 단위로 `index_status`·`index_error` 기록, 화면 상태는 '현재 임베딩 모델 청크 유무' 와 합쳐 판단
+  (모델을 바꾸면 예전 ok 문서도 missing 으로 보임 → 다시 색인 대상). 요약 전 문서는 색인 대상 아님(상태 없음).
+- 다시 색인은 문서별·전체 모두 가능하고, 전체는 하나가 실패해도 계속(실패 목록 반환). 색인 실패 오류(`INDEX_FAILED`)는 요약 실패(MSG-04)와 분리.
 
-### D23. 요약 작업 큐 + WebSocket 실시간 상태 (2026-12-02 사용자 요청)
+### D24. 요약 작업 큐 + WebSocket 실시간 상태 (2026-12-02 사용자 요청, sud-ws — main 의 D23 과 번호가 겹쳐 병합 때 D24 로)
 - 문제: IF-02 동기 호출은 동시 요청이 모델 lock 에서 대기만 하고, 대기열도 진행중 확인도 없었다.
 - 추가: `POST /api/jobs`(등록 후 즉시 반환) → 메모리 FIFO + 단일 워커가 `summarize()` 순차 실행 → `GET /api/jobs`(디버그·확인용),
   `GET /api/jobs/{id}`, `GET /api/documents/{id}/active-job`(이어보기).
@@ -278,6 +286,14 @@ documents 1─1..N pages · 1─0..2 summaries(방식마다 1건, 같은 방식�
 - 화면: 헤더 작업 알약(진행중 1건 + 대기 N건, 클릭하면 스크롤 목록) + 문서 목록 행 실시간 배지.
   행·알약 클릭 시 진행 UI 이어보기(`followJob`, 문서 미연결이면 연결될 때까지 대기 후 열기) 후 완료 시 IF-04 로 결과 전환.
 - 범위: 단일 uvicorn 프로세스 기준 메모리 정본 (재시작 내성은 비목표). 워커를 늘리면 DB 작업 테이블이 필요.
+- **main 과 병합 (2026-12-03, v0.27)**: main 은 같은 시기에 IF-02 `?stream=1`(조각 메모·구간·최종 요약 단계 + 생성 중 JSON 조각 `delta`)을 만들었다.
+  - 진행 알림 형식은 main 것으로 하나: `summarize(on_progress)` → `{"step": "note"|"section"|"final", "page", "pages", "title"?, "delta"?}`.
+    알림을 받는 쪽이 실패해도 요약은 계속 (sud-ws 의 보호를 `progress` 한 곳으로).
+  - 작업 워커는 그 알림을 작업 progress 로 기록하고, final 의 `delta` 는 `progress.draft` 에 이어 붙임 (delta 없는 final = 다시 시도 → 비움, 최대 2만 자)
+    → WS 스냅샷으로 화면 `Processing` 의 단계 문구·생성 중 미리보기(main 의 DraftView)가 작업 경로에서도 동작. 목록 배지는 '요약중 2/5구간'·'최종 요약 작성중'.
+  - 화면의 요약 요청은 작업 경로(`POST /api/jobs`)만. `POST /documents/{id}/summary`(+`?stream=1`)는 API 로 유지하며 파이프라인 점유·색인 직렬(sud-ws)을 같이 적용.
+  - 업로드는 main 의 공용 스트림 함수(`_stream_events`)에 sud-ws 작업 추적(진행 기록·문서 연결·실패 표시)을 얹음 (스트리밍·일반 모두).
+  - 알려진 제약: 화면의 WS 주소가 `:8000` 고정 (`useJobs.ts`) — 백엔드를 다른 포트로 띄우면 WS 는 실패하고 2초 폴링으로만 동작.
 
 ## 측정 결과 — llama.cpp (M1 Pro 16GB, llama.cpp build 12774, 합성 샘플)
 

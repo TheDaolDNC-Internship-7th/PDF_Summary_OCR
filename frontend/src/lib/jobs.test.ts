@@ -67,6 +67,13 @@ describe('jobs helpers', () => {
   })
 
   it('대기·구간 뱃지', () => {
+    // 병합 후 형식 (IF-02 ?stream=1 과 같은 step/page/pages)
+    expect(jobBadge(j({ status: 'running', progress: { stage: 'summarizing', step: 'section', page: 2, pages: 5 } }), 0))
+      .toBe('요약중 2/5구간')
+    expect(jobBadge(j({ status: 'running', progress: { stage: 'summarizing', step: 'note', page: 1, pages: 3 } }), 0))
+      .toBe('요약중 1/3묶음')
+    expect(jobBadge(j({ status: 'running', progress: { stage: 'summarizing', step: 'final', page: 0, pages: 0 } }), 0))
+      .toBe('최종 요약 작성중')
     expect(jobBadge(j({ status: 'queued' }), 1)).toBe('대기 2번째')
     expect(jobBadge(j({ status: 'running', progress: { stage: 'summarizing', section: 2, sections: 8 } }), 0))
       .toBe('요약중 2/8구간')

@@ -22,7 +22,7 @@ import { UploadCard } from './components/UploadCard'
 import { blockId } from './lib/blocks'
 import { DEFAULT_EXTS, checkFile, isHwp, isOffice, pdfName } from './lib/files'
 import type { SearchMode } from './lib/seg'
-import { HWP_UNAVAILABLE, OFFICE_UNAVAILABLE, MSG, MODE_LABEL, deleteConfirm } from './messages'
+import { HWP_UNAVAILABLE, OFFICE_UNAVAILABLE, MSG, MODE_LABEL, deleteConfirm, similarCoverageNote } from './messages'
 import { shortTime } from './lib/format'
 
 // 미리보기 칸 폭 (Splitter) — 브라우저에 저장해 새로고침해도 유지
@@ -41,7 +41,7 @@ function savedPreviewWidth(): number | null {
 type Job =
   | { stage: 'idle'; docId?: number }                                     // docId: 목록에서 연 '요약 전' 문서
   | { stage: 'loading' }                                                 // 저장 문서 상세 조회 중에는 이전 문서 ID를 보유하지 않음
-  | { stage: Stage; docId?: number; jobId?: string; uploadPct: number; startedAt: number; progress?: ExtractProgress }
+  | { stage: Stage; docId?: number; jobId?: string; uploadPct: number; startedAt: number; progress?: ExtractProgress; draft?: string }
   | { stage: 'error'; docId?: number; error: ApiError }
   | { stage: 'done'; docId: number }
 
@@ -78,10 +78,13 @@ export default function App() {
   const { jobs: liveJobs, totalActive, connected: jobsConnected } = useJobs()
   const shownTotal = totalActive
   const liveByDoc = jobsByDoc(liveJobs)
+  const [reindexingId, setReindexingId] = useState<number | null>(null)     // 목록에서 다시 색인 중인 문서 (v0.26)
   const clearBlockLink = () => { setBlockNavigation(null); setHoveredBlock(null) }
 
   /** 진행중 작업을 화면에 이어붙인다 (목록·알약에서 선택 시). 완료되면 결과 로드 (WS 대기) */
   const followJob = async (j0: JobInfo) => {
+    const docId = j0.document_id
+    if (docId == null) return                // 문서 미연결(업로드·추출중)은 followUploading 이 맡는다 (openJob 참고)
     const request = ++savedRequest.current   // 이전 이어보기·실행의 늦은 응답을 무효화
     setSummaryMode(j0.mode)                  // 따라간 작업의 방식으로 맞춘다 (진행 표시·결과 일관)
     setTab('upload')
@@ -94,9 +97,9 @@ export default function App() {
     setPreviewRequest({ status: 'loading' })
     setFile(null)
     setConverted(null)
-    setJob({ stage: 'summarizing', docId: j0.document_id, jobId: j0.job_id, uploadPct: 100, startedAt: Date.now() })
+    setJob({ stage: 'summarizing', docId, jobId: j0.job_id, uploadPct: 100, startedAt: Date.now() })
     const office = isHwp({ name: j0.file_name }) || isOffice({ name: j0.file_name })
-    void api.original(j0.document_id, office ? pdfName(j0.file_name) : j0.file_name).then(
+    void api.original(docId, office ? pdfName(j0.file_name) : j0.file_name).then(
       (original) => {
         if (request !== savedRequest.current) return
         if (office) setConverted(original)
@@ -116,16 +119,16 @@ export default function App() {
         const err = j.error
         throw toApiError({ response: { data: { error: err ?? undefined }, status: 502 } }, 'MSG-04')
       }
-      const detail = await api.detail(j.document_id, (j.mode ?? summaryMode) as SummaryMode)
+      const detail = await api.detail(docId, (j.mode ?? summaryMode) as SummaryMode)
       if (request !== savedRequest.current) return
       setResult(detail)
       setResultTab('summary')
-      setJob({ stage: 'done', docId: j.document_id })
+      setJob({ stage: 'done', docId })
       setToast(MSG['MSG-08'])
       setTimeout(() => setToast(null), 2500)
     } catch (e) {
       if (request !== savedRequest.current) return
-      setJob({ stage: 'error', docId: j0.document_id, error: toApiError(e, 'MSG-04') })
+      setJob({ stage: 'error', docId, error: toApiError(e, 'MSG-04') })
     }
   }
   const [previewW, setPreviewW] = useState(savedPreviewWidth)
@@ -171,7 +174,10 @@ export default function App() {
       } else {
         const r = await api.similar(query.trim())
         setListRows(r.items); setListTotal(r.items.length); setListPage(1)
-        if (!r.indexed_documents) setListNote('아직 유사 검색용 색인이 만들어진 문서가 없습니다. (요약을 마친 문서가 색인됩니다)')
+        // 요약된 문서 중 색인에서 빠진 게 있으면 알린다 (v0.26 — 예전엔 0건일 때만 안내해 일부 누락을 알 수 없었음)
+        const coverage = similarCoverageNote(r.summarized_documents ?? 0, r.indexed_documents, r.failed_documents ?? 0)
+        if (coverage) setListNote(coverage)
+        else if (!r.indexed_documents) setListNote('아직 유사 검색용 색인이 만들어진 문서가 없습니다. (요약을 마친 문서가 색인됩니다)')
       }
     } catch (e) {
       setListError(toApiError(e).message); setListRows([])
@@ -400,6 +406,21 @@ export default function App() {
     }
   }
 
+  /** 목록에서 다시 색인 (v0.26): 실패하면 이유를 안내 */
+  const reindexListRow = async (r: ListRow) => {
+    setReindexingId(r.document_id); setListError(null)
+    try {
+      const res = await api.reindex(r.document_id)
+      await searchList('keyword', listQ, listPage)
+      setListNote(res.failed.length ? `'${r.file_name}' 다시 색인 실패: ${res.failed[0].error}`
+        : `'${r.file_name}' 을(를) 다시 색인했습니다. 이제 유사 문서 검색에 나옵니다.`)
+    } catch (e) {
+      setListError(toApiError(e).message)
+    } finally {
+      setReindexingId(null)
+    }
+  }
+
   const previewFile = converted ?? file
   // PDF 는 미리보기에서 쪽수를 알 수 있으므로 상한을 넘으면 올리기 전에 알린다 (HWP 는 변환 후 서버가 알림)
   const maxPages = cfg?.max_pages ?? 300
@@ -480,10 +501,13 @@ export default function App() {
     && (followedJob.status === 'queued' || followedJob.status === 'waiting')
   const followedQueueIdx = followedJob ? waitIndex(liveJobs, followedJob) : -1
   const queueNote = followedQueueIdx > 0 ? ` (대기 ${followedQueueIdx + 1}번째)` : ''
-  const jobNote = job.stage === 'summarizing' && followedProgress
-    && typeof followedProgress.section === 'number' && typeof followedProgress.sections === 'number'
-    && followedProgress.sections > 0
-    ? ` (${followedProgress.section}/${followedProgress.sections}구간${followedProgress.title ? ` · ${followedProgress.title}` : ''})` : ''
+  // 따라가는 작업의 요약 단계(조각 메모·구간·최종)와 생성 중인 최종 요약 글 — main 의 ?stream=1 진행과 같은 형식 (D24)
+  const summaryProgress: ExtractProgress | undefined = job.stage === 'summarizing' && followedProgress
+    && typeof followedProgress.step === 'string'
+    ? { step: followedProgress.step, page: followedProgress.page ?? 0, pages: followedProgress.pages ?? 0 } : undefined
+  const summaryDraft = job.stage === 'summarizing' ? (followedProgress?.draft || job.draft) : undefined
+  // 단계 문구 뒤에 구간 제목 (예: '구간별로 요약 중… 구간 2/5 · 시스템 구성')
+  const jobNote = job.stage === 'summarizing' && followedProgress?.title ? ` · ${followedProgress.title}` : ''
   // 알약은 서버 확정 작업만 (업로드·추출·대기·실행). 프론트에서 지어내지 않는다.
   const liveActive = liveJobs.filter(isPillJob)
   const pillJobs = liveActive.slice(0, 8)
@@ -567,6 +591,7 @@ export default function App() {
           loading={listLoading} error={listError} note={listNote}
           deletingKey={deletingKey} onRemove={removeListRow} jobsByDoc={liveByDoc}
           activeJobs={liveJobs} onOpenJob={openJob}
+          reindexingId={reindexingId} onReindex={reindexListRow}
           onOpen={openSaved} onPage={(p) => searchList(listMode, listQ, p)}
         />
       ) : (
@@ -604,8 +629,8 @@ export default function App() {
               )}
               {(job.stage === 'uploading' || job.stage === 'extracting' || job.stage === 'summarizing') && (
                 <Processing stage={job.stage} uploadPct={job.uploadPct} extractKind={extractKind} startedAt={job.startedAt}
-                  progress={job.progress} summaryMode={summaryMode} jobNote={followedWaiting ? '' : jobNote}
-                  waitingNote={followedWaiting ? queueNote : undefined} />
+                  progress={summaryProgress ?? job.progress} draft={summaryDraft} summaryMode={summaryMode}
+                  jobNote={followedWaiting ? '' : jobNote} waitingNote={followedWaiting ? queueNote : undefined} />
               )}
               {job.stage === 'error' && <ErrorState error={job.error} onRetry={() => run(job.docId !== undefined)} />}
               {job.stage === 'done' && result && (

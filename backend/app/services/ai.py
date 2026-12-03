@@ -32,7 +32,8 @@ class AIService:
     def ocr(self, png: bytes) -> tuple[str, str]:            # (텍스트, 모델 이름)
         raise NotImplementedError
 
-    def chat(self, llm: str, system: str, prompt: str, schema: dict | None = None) -> tuple[str, str]:
+    def chat(self, llm: str, system: str, prompt: str, schema: dict | None = None, on_text=None) -> tuple[str, str]:
+        """on_text: 생성되는 본문 조각을 받을 때마다 호출 (화면 스트리밍용)."""
         raise NotImplementedError
 
     def embed(self, texts: list[str]) -> tuple[list[list[float]], str]:
@@ -125,7 +126,7 @@ class LocalAI(AIService):
         g = self._call("ocr", spec, lambda c: c.generate(prompt, images=[png]))
         return g.text, spec.name
 
-    def chat(self, llm, system, prompt, schema=None):
+    def chat(self, llm, system, prompt, schema=None, on_text=None):
         llm = normalize_llm(llm)
         spec = self.llm_specs.get(llm)
         if spec is None:
@@ -134,7 +135,7 @@ class LocalAI(AIService):
         if schema:
             opts["response_format"] = {"type": "json_schema",
                                        "json_schema": {"name": "result", "strict": True, "schema": schema}}
-        g = self._call("chat", spec, lambda c: c.generate(prompt, system=system, options=opts))
+        g = self._call("chat", spec, lambda c: c.generate(prompt, system=system, options=opts, on_text=on_text))
         return g.text, spec.name
 
     def figure(self, png: bytes) -> tuple[str, str]:
@@ -193,7 +194,14 @@ class FakeAI(AIService):
                 f"문서 디지털화와 검색 품질 개선을 위한 예시 문장입니다.\n"
                 f"<BLOCK>image[100, 300, 900, 700]<FORK>\n"), "fake-ocr"
 
-    def chat(self, llm, system, prompt, schema=None):
+    def chat(self, llm, system, prompt, schema=None, on_text=None):
+        text, model = self._chat(llm, system, prompt, schema)
+        for k in range(0, len(text), 16):                    # 실제 모델처럼 조각으로 흘려 보냄 (화면 개발용)
+            if on_text:
+                on_text(text[k:k + 16])
+        return text, model
+
+    def _chat(self, llm, system, prompt, schema=None):
         time.sleep(self.delay_s)
         text = prompt.rsplit("[문서]", 1)[-1]   # 마지막 [문서] 표시 뒤가 실제 문서
         sents = [s.strip() for s in re.split(r"(?<=[.!?다])\s+", re.sub(r"\s+", " ", text)) if len(s.strip()) > 10]

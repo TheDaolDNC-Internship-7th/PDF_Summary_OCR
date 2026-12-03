@@ -4,7 +4,50 @@
 > 릴리스: **v1.0.0** = 커밋 `3977ab9` (v0.20) — 공식 첫 릴리스.
 > 프로그램 이름: 영어 **Dr.Doc**, 한국어 **똑똑** (2026-12-02 확정, 과제 문서상 이름 'PDF Brief AI 시스템').
 
-## v0.22 (예정) — 2026-12-02 · 요약 결과 방식별 보관·조회 + 결과별 삭제 (ARCHITECTURE D22)
+## v0.27 (예정) — 2026-12-03 · sud-ws(작업 큐·WS) 와 main(유사 검색 색인·요약 스트리밍) 병합 (ARCHITECTURE D24)
+- 배경: sud-ws `d33d787`(v0.25: WS 기능·작업 큐·목록 실시간) 와 main `cdbee8c` 이후 5커밋
+  (v0.25 백엔드 방어 처리, v0.26 유사 검색 색인, 산출물 2건, `299b2f5` 요약 진행 단계·글자 스트리밍)을 sud-ws 위에서 합침
+  (git merge 대신 작업 트리에만 반영, 커밋은 사용자). 두 브랜치가 모두 'v0.25' 를 써서 이번은 v0.27
+- 충돌 6건 해결
+  - `summarize.py`: 진행 알림을 main 형식(`step`/`page`/`pages`/`delta`)으로 하나 + sud-ws 의 구간 제목·컨텍스트 초과 시 잘라서 재시도·알림 실패 보호
+    (sud-ws 의 시작 알림 `{"stage": "summarizing"}` 은 워커가 직접 기록하므로 뺌)
+  - `routers/documents.py`: 업로드 = main `_stream_events` + sud-ws 작업 추적, IF-02 = main `?stream=1` + sud-ws 파이프라인 점유·색인 직렬
+  - `App.tsx`: 요약은 sud-ws 작업 경로, 따라가는 작업의 progress 에서 단계·`draft` 를 꺼내 `Processing` 에 (jobNote 는 구간 제목만)
+  - `Processing.tsx`: 대기 문구(sud-ws) + 단계 문구·생성 중 미리보기(main) 함께
+  - `DocumentList.tsx`: 진행 작업 행·배지(sud-ws) + 색인 상태 배지·다시 색인(main) 함께, `client.ts`: 양쪽 타입·API
+- 병합하며 고친 것
+  - 작업 워커 `_progress_cb`: main 형식 기록 + final `delta` → `progress.draft` 누적 (다시 시도 시 비움)
+  - 목록·알약 배지(`stageDetail`): 새 형식 '요약중 2/5구간'·'요약중 1/3묶음'·'최종 요약 작성중' (예전 형식도 읽음)
+  - sud-ws 에 있던 타입 오류 6건: `followJob` 의 문서 번호 null 처리, `useJobs.test.ts` 생성자 매개변수 속성(erasableSyntaxOnly)
+  - `/api/jobs` 응답이 예상과 다르면(작업 API 없는 백엔드·모킹) 화면 전체가 멈추던 것 → 빈 목록으로 (`useJobs.applySnapshot`)
+  - e2e 모킹(`index-status`·`missing-file`)에 작업 API 추가, ARCHITECTURE 결정 번호 겹침(D23 ×2) → 작업 큐를 D24 로
+- 확인: backend pytest 195 (+2 작업 progress·draft), frontend 46 + tsc. 브라우저(가짜 AI, 호출마다 1.5초 지연):
+  업로드 → 작업 큐로 요약(`POST /api/jobs` 만) → '긴 문서를 나눠 메모하는 중… 조각 2/3' → '최종 요약 작성 중…' → 결과,
+  구간별은 '구간 2/6 · 3. 구성요소 정의' 처럼 제목까지, 헤더 알약도 같은 단계. 콘솔 오류 없음. index-status·block-navigation PASS
+- 기존 실패 (병합과 무관 — main 그대로도 같은 자리): smoke 5단계 'filechooser', missing-file 단언(36행). 테스트 백엔드를 8010 에 띄우면 WS(:8000 고정)가 실패해 폴링으로 동작
+- 사용자 확인: 실제 모델로 작업 경로 요약 시 '최종 요약 작성 중' 아래 생성 중 미리보기가 나오는지, WS 가 붙는지(8000 실행)
+
+## v0.26 — 2026-12-02 · 유사 검색 색인 실패를 막고 화면에 드러내기 (ARCHITECTURE D23)
+- 문제 (분석: `report/2026-12-02-embedding-index-failure-analysis.md`): 800자 청크가 표·숫자 때문에 515~798토큰이 되어
+  임베딩 서버(llama-server 기본 한도 512토큰)가 거절 → 한 청크만 넘쳐도 문서 전체가 색인에서 빠지고, 경고 로그만 남아 화면에선 알 수 없음.
+  운영 DB 기준 요약된 37건 중 7건(19%)이 유사 검색에서 빠져 있었음
+- 원인 제거 (설정): `ai.embedding.args: ["-ub", "2048", "-b", "2048"]` — 임베딩 서버가 한 번에 받는 토큰 수를 2048 로.
+  bge-m3 는 8192토큰까지 받음. **실제 모델의 메모리·속도 확인은 사용자 측정**
+- 안전망 (`services/search.py`): 묶음(16개)이 실패하면 하나씩 다시, '입력이 너무 길다' 면 그 청크를 줄바꿈·띄어쓰기 경계에서 반으로 나눠 다시(재귀).
+  모델 없음·시간 초과는 나눠도 소용없으니 바로 실패. v0.25 응답 개수·차원 검증은 그대로(다시 보내지 않음)
+- 드러내기
+  - DB `documents.index_status`(pending|ok|failed)·`index_error`·`indexed_at` (schema.sql ALTER 자동 적용). 요약 후 색인 결과를 기록
+  - IF-03 행 `index_status` = ok | failed | pending | missing(요약됐지만 현재 모델 청크 없음 — 예전 실패·모델 변경) | null(요약 전), `index_error`
+  - IF-06 응답 `summarized_documents`·`failed_documents` → 화면 "요약된 문서 37건 중 30건만 유사 검색 대상입니다 (색인 실패 7건) …"
+  - 목록: 문서명 옆 '유사 검색 제외'(빨강, 이유 툴팁) · '색인 없음'(노랑) · '색인 중' + **다시 색인** 버튼
+  - `POST /api/search/reindex?document_id=` (문서 하나) / 생략 시 색인 없는 요약된 문서 모두 — **하나가 실패해도 다음 문서 계속**, 응답 `failed[{document_id, error}]`
+  - 기준 문서 유사 검색에서 색인이 실패하면 `INDEX_FAILED` "유사 검색용 색인을 만들지 못했습니다: …" (예전엔 MSG-04 '요약에 실패했습니다')
+- 확인: backend pytest 179 (+13 `test_index_status.py`), frontend 30 (+3) + tsc, 새 e2e `e2e/index-status.mjs`(API 모킹) PASS,
+  block-navigation PASS. 임베딩 서버 실행 명령에 `--embeddings -ub 2048 -b 2048` 이 붙는 것 확인(모델은 띄우지 않음)
+- 기존 실패 (이번 변경과 무관, v0.24 화면 변경 후 e2e 미갱신): smoke.mjs 5단계 'filechooser' 대기 초과, missing-file.mjs 단언 실패
+- 사용자 할 일: 백엔드 재시작(설정·스키마 반영) → 임베딩 메모리 확인 → 목록에서 '다시 색인' 또는 `POST /api/search/reindex` 로 빠진 7건 복구
+
+## v0.22 — 2026-12-02 · 요약 결과 방식별 보관·조회 + 결과별 삭제 (ARCHITECTURE D22)
 - 요청 1: 기본/구간별 중 한 가지만 저장되고, 방식을 바꿔 다시 요약하면 이전 결과가 덮어써짐 → 둘 다 남기고 조회
   - DB: `summaries` 기본키 `(document_id, mode)`, `keywords` 에 `mode` + 기본키 `(document_id, mode, idx)` (schema.sql).
     이전 DB 는 시작할 때 자동 변환 — 기존 키워드에 그 문서 요약의 방식을 붙여 결과를 잃지 않음 (두 번 실행해도 안전)

@@ -64,14 +64,18 @@ export interface ListItem {                  // 행 = 요약 결과 (문서 × �
   summarized_at?: string | null // 이 결과를 만든 시각
   result_count?: number         // 이 문서에 저장된 요약 결과 수 (1이면 지울 때 파일까지 지워짐)
   doc_modes?: SummaryMode[]     // 이 문서(업로드)에 저장된 요약 방식들 — 삭제하면 무엇이 남는지 안내
+  index_status?: IndexStatus | null   // 유사 검색 색인 상태 (v0.26). null = 요약 전
+  index_error?: string | null         // failed 일 때 이유
 }
 export interface DeleteResponse { document_id: number; mode: SummaryMode | null; document_deleted: boolean }
 
-/** 요약 작업 (비동기 큐). progress.section/sections 는 구간별 요약 진행률 */
+/** 요약 작업 (비동기 큐). progress: 추출 {stage:'extracting', step, page, pages} ·
+ *  요약 {stage:'summarizing', step: 'note'|'section'|'final', page, pages, title?, draft?(생성 중인 최종 요약 JSON)}.
+ *  section/sections·part/parts 는 예전(sud-ws v0.25) 형식 */
 export type JobStatus = 'uploading' | 'extracting' | 'waiting' | 'extracted' | 'queued' | 'running' | 'done' | 'failed'
 export interface JobProgress {
   stage: string; section?: number; sections?: number; title?: string
-  step?: string; page?: number; pages?: number; part?: number; parts?: number
+  step?: string; page?: number; pages?: number; part?: number; parts?: number; draft?: string
 }
 export interface JobResult { document_id: number; summary: Summary; keywords: Keyword[]; llm: string; llm_model: string; elapsed_s: number }
 export interface JobInfo {
@@ -84,7 +88,13 @@ export interface JobListResponse { items: JobInfo[]; total_active: number }
 export interface ListResponse { items: ListItem[]; total: number; page: number; page_size: number }   // IF-03
 
 export interface SimilarItem { document_id: number; file_name: string; created_at: string; keywords: string[]; score: number }
-export interface SimilarResponse { items: SimilarItem[]; indexed_documents: number }                  // IF-06
+export interface SimilarResponse {                                                                   // IF-06
+  items: SimilarItem[]; indexed_documents: number
+  summarized_documents?: number; failed_documents?: number      // v0.26: 요약됐지만 검색 대상에서 빠진 문서를 알리려고
+}
+/** 유사 검색 색인 상태: ok · failed(실패, 이유 있음) · pending(색인 중) · missing(요약됐지만 색인 없음 — 예전 실패·모델 변경) */
+export type IndexStatus = 'ok' | 'failed' | 'pending' | 'missing'
+export interface ReindexResponse { indexed: number; failed: { document_id: number; error: string }[]; model: string }
 
 export interface ModelState { name: string; available: boolean; reason: string | null }
 export interface ClientConfig {

@@ -16,7 +16,8 @@ class FakeSocket {
   onclose: (() => void) | null = null
   onerror: (() => void) | null = null
   sent: string[] = []
-  constructor(public url: string) { FakeSocket.last = this }
+  url: string
+  constructor(url: string) { this.url = url; FakeSocket.last = this }
   send(s: string) { this.sent.push(s) }
   close() { this.onclose?.() }
   open() { this.onopen?.() }

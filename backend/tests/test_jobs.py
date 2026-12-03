@@ -201,3 +201,45 @@ def test_jobs_ws_snapshot(client, digital_pdf):
                 break
         assert got is not None, "WS 스냅샷에 등록한 작업이 보여야 함"
     _wait_done(client, created["job_id"])
+
+
+def test_summary_progress_and_draft_in_job():
+    """sud-ws × main 병합 (D24): 요약 진행은 IF-02 ?stream=1 과 같은 형식으로 작업에 기록되고,
+    최종 단계 조각(delta)은 progress.draft 에 쌓였다가 다시 시도(delta 없는 final)하면 비워진다."""
+    from app.services import jobs as jobstore
+    jobstore.reset()
+    try:
+        jid = jobstore.create_upload_job("r.pdf", ai=None)["job_id"]
+        cb = jobstore._progress_cb(jid)
+        cb({"step": "section", "page": 2, "pages": 5, "title": "시스템 구성"})
+        p = jobstore.get_job(jid)["progress"]
+        assert p == {"stage": "summarizing", "step": "section", "page": 2, "pages": 5, "title": "시스템 구성"}
+        cb({"step": "final", "page": 0, "pages": 0})                       # 시도 시작
+        cb({"step": "final", "page": 0, "pages": 0, "delta": '{"overview": "가'})
+        cb({"step": "final", "page": 0, "pages": 0, "delta": '나"'})
+        assert jobstore.get_job(jid)["progress"]["draft"] == '{"overview": "가나"'
+        cb({"step": "final", "page": 0, "pages": 0})                       # JSON 이 깨져 다시 시도 → 비움
+        assert jobstore.get_job(jid)["progress"]["draft"] == ""
+    finally:
+        jobstore.reset()
+
+
+def test_job_records_main_style_progress(client, digital_pdf, monkeypatch):
+    """작업 워커가 summarize() 진행(note·section·final + delta)을 받아 끝까지 돌고, 마지막 draft 에 요약 글이 쌓인다."""
+    from app.services import jobs as jobstore
+    seen = []
+    orig = jobstore._progress_cb
+
+    def spy(job_id):
+        cb = orig(job_id)
+
+        def wrapped(p):
+            cb(p)
+            seen.append(dict(jobstore.get_job(job_id)["progress"]))
+        return wrapped
+    monkeypatch.setattr(jobstore, "_progress_cb", spy)
+    doc = upload(client, digital_pdf, "r.pdf").json()["document_id"]
+    j = _wait_done(client, client.post("/api/jobs", json={"document_id": doc}).json()["job_id"])
+    assert j["status"] == "done", j
+    finals = [p for p in seen if p.get("step") == "final"]
+    assert finals and finals[-1]["draft"].lstrip().startswith("{") and "overview" in finals[-1]["draft"]

@@ -95,6 +95,12 @@ export function stageDetail(j: Pick<JobInfo, 'status' | 'progress'>): string {
     return `${STEP_TEXT[p.step]}${where ? `…${where}` : '…'}`
   }
   if (v === '요약중') {
+    // 요약 진행 (IF-02 ?stream=1 과 같은 형식): note 조각 메모 · section 구간 · final 최종 요약
+    const n = typeof p.page === 'number' && typeof p.pages === 'number' && p.pages > 0 ? `${p.page}/${p.pages}` : ''
+    if (p.step === 'section' && n) return `요약중 ${n}구간`
+    if (p.step === 'note' && n) return `요약중 ${n}묶음`
+    if (p.step === 'final') return '최종 요약 작성중'
+    // 예전 형식 (sud-ws v0.25 서버)
     if (typeof p.section === 'number' && typeof p.sections === 'number' && p.sections > 0)
       return `요약중 ${p.section}/${p.sections}구간`
     if (typeof p.part === 'number' && typeof p.parts === 'number' && p.parts > 0)

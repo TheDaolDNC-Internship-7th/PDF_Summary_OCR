@@ -2,7 +2,7 @@
 // v0.22: 행 = 요약 결과(문서 × 요약 방식). 기본·구간별 결과가 따로 남고, 결과마다 삭제 (마지막 결과면 업로드 파일까지)
 import { Fragment, useLayoutEffect, useRef, useState } from 'react'
 import type { JobInfo, SummaryMode } from '../api/types'
-import { MODE_LABEL, MSG } from '../messages'
+import { INDEX_TAG, MODE_LABEL, MSG } from '../messages'
 import { shortTime } from '../lib/format'
 import { isPillJob, jobBadge, waitList } from '../lib/jobs'
 import { listRowKey, type ListRow } from '../lib/list'
@@ -22,6 +22,8 @@ interface Props {
   /** 지금 작업중인 파일 (문서 미연결 포함). 목록에 행으로 함께 보여준다 */
   activeJobs?: JobInfo[]
   onRemove: (r: ListRow) => void
+  reindexingId: number | null                 // 다시 색인 중인 문서 (v0.26)
+  onReindex: (r: ListRow) => void
   onOpen: (id: number, name: string, mode?: SummaryMode | null) => void
   onOpenJob?: (job: JobInfo) => void
   onPage: (p: number) => void
@@ -42,7 +44,7 @@ type DisplayItem =
   | { kind: 'job'; job: JobInfo; time: number }
   | { kind: 'row'; row: ListRow; time: number }
 
-export function DocumentList({ rows, mode, page, pages, total, loading, error, note, deletingKey, jobsByDoc, activeJobs, onRemove, onOpen, onOpenJob, onPage }: Props) {
+export function DocumentList({ rows, mode, page, pages, total, loading, error, note, deletingKey, jobsByDoc, activeJobs, onRemove, reindexingId, onReindex, onOpen, onOpenJob, onPage }: Props) {
   // 아직 문서 행이 없는 진행중 작업 (미연결 업로드 + 목록 새로고침 전). 서버와 같은
   // 최근 활동순으로 섞어서 보여준다 (별도 박스 없이 표시만 붙임)
   const rowIds = new Set((rows ?? []).map((r) => r.document_id))
@@ -150,6 +152,19 @@ export function DocumentList({ rows, mode, page, pages, total, loading, error, n
                   {sameUpload
                     ? <span className="muted" title="바로 위와 같은 업로드의 다른 요약 결과">└ 같은 업로드</span>
                     : <span className="name-text">{r.file_name}</span>}
+                  {/* 유사 검색 색인 상태 (v0.26) — 문서 단위라 같은 업로드의 첫 행에만 */}
+                  {mode === 'keyword' && !sameUpload && r.index_status && r.index_status !== 'ok' && (
+                    <span className={`index-tag ${r.index_status}`} title={INDEX_TAG[r.index_status].title(r.index_error)}>
+                      {INDEX_TAG[r.index_status].label}
+                    </span>
+                  )}
+                  {mode === 'keyword' && !sameUpload && (r.index_status === 'failed' || r.index_status === 'missing') && (
+                    <button type="button" className="btn sm reindex-btn" disabled={reindexingId !== null}
+                      aria-label={`${r.file_name} 다시 색인`}
+                      onClick={(e) => { e.stopPropagation(); onReindex(r) }}>
+                      {reindexingId === r.document_id ? '색인 중…' : '다시 색인'}
+                    </button>
+                  )}
                   {mode === 'keyword' && (
                     <button type="button" className="row-del" disabled={deletingKey !== null}
                       aria-label={`${r.file_name} ${r.mode ? MODE_LABEL[r.mode] + ' 요약 결과' : '문서'} 삭제`}

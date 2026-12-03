@@ -318,9 +318,24 @@ def _set(job_id: str, **fields) -> None:
         _bump()
 
 
+DRAFT_MAX = 20000                       # 생성 중 최종 요약 글을 쌓는 최대 글자 (WS 스냅샷 크기 제한)
+
+
 def _progress_cb(job_id: str) -> Callable[[dict], None]:
+    """summarize() 진행 알림 → 작업 progress (WS 스냅샷으로 화면에 감).
+    알림 형식은 IF-02 ?stream=1 과 같다: {"step": "note"|"section"|"final", "page", "pages", "title"?, "delta"?}.
+    최종 단계의 delta(생성 중인 JSON 조각)는 progress["draft"] 에 이어 붙이고, delta 없는 final(시도 시작)은 draft 를 비운다."""
     def _cb(p: dict) -> None:
-        _set(job_id, progress=p)
+        with _job_lock:
+            job = _jobs.get(job_id)
+            draft = ((job or {}).get("progress") or {}).get("draft", "") if job else ""
+        step = p.get("step")
+        cur = {"stage": "summarizing", "step": step, "page": p.get("page", 0), "pages": p.get("pages", 0)}
+        if p.get("title"):
+            cur["title"] = p["title"]
+        if step == "final":
+            cur["draft"] = (draft + p["delta"])[-DRAFT_MAX:] if "delta" in p else ""
+        _set(job_id, progress=cur)
     return _cb
 
 

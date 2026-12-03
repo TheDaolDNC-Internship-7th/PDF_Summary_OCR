@@ -10,7 +10,7 @@ import uuid
 from pathlib import Path
 from urllib.parse import quote
 
-from fastapi import APIRouter, BackgroundTasks, File, Form, Query, Request, UploadFile
+from fastapi import APIRouter, File, Form, Query, Request, UploadFile
 from fastapi.responses import FileResponse, Response, StreamingResponse
 
 from .. import config, db
@@ -42,10 +42,21 @@ def _store_upload(cfg: dict, data: bytes, name: str, kind: str, ex: extract.Extr
     up_dir = config.resolve(cfg.get("storage", {}).get("data_dir", "data")) / "uploads"
     up_dir.mkdir(parents=True, exist_ok=True)
     stored = up_dir / f"{uuid.uuid4().hex}{Path(name).suffix.lower()}"
-    stored.write_bytes(data)                                  # 원본은 항상 그대로 보관
-    if converted is not None:                                 # HWP·Office: 변환 PDF 를 <uuid>.pdf 로 함께 저장 (미리보기용)
-        extract.preview_path(stored, kind).write_bytes(converted)
-    doc_id = db.create_document(name, stored, len(data), kind, pages, ocr_model, round(took, 2))
+    paths = [stored]
+    if converted is not None:
+        paths.append(extract.preview_path(stored, kind))
+    try:
+        stored.write_bytes(data)                              # 원본은 항상 그대로 보관
+        if converted is not None:                            # HWP·Office 미리보기 PDF
+            paths[1].write_bytes(converted)
+        doc_id = db.create_document(name, stored, len(data), kind, pages, ocr_model, round(took, 2))
+    except Exception:
+        for path in paths:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                log.exception("failed to clean up upload file %s", path)
+        raise
     ocr_pages = [p["page_no"] for p in pages if p["source"] == "ocr" or p.get("ocr_regions")]
     log.info("upload document=%s file=%r pages=%d ocr_pages=%s image_ocr=%s extract=%.2fs",
              doc_id, name, len(pages), ocr_pages, image_ocr, took)
@@ -75,31 +86,19 @@ def _track_extract(job_id: str | None, on_progress):
     return _wrapped
 
 
-def _upload_events(ai, cfg: dict, data: bytes, name: str, kind: str, image_ocr, job_id: str | None = None):
+def _stream_events(what: str, work):
     """진행 NDJSON 줄 생성기: {"page", "pages", "step"} … 마지막 줄 {"done": true, "result" | "error"}.
-    추출은 별도 스레드에서 돌리고, 진행 알림을 큐로 받아 한 줄씩 내보낸다."""
+    work(on_progress) 는 별도 스레드에서 돌리고 (결과 모델을 돌려줌), 진행 알림을 큐로 받아 한 줄씩 내보낸다."""
     q: queue.Queue = queue.Queue()
 
     def worker():
-        from ..services import jobs as jobstore
         try:
-            ex = extract.extract(data, kind, ai, cfg, image_ocr=image_ocr,
-                                 on_progress=_track_extract(job_id, q.put))
-            res = _store_upload(cfg, data, name, kind, ex, image_ocr)
-            if job_id is not None:
-                jobstore.link_document(job_id, res.document_id, res.file_name)
-            q.put({"done": True, "result": res.model_dump()})
+            q.put({"done": True, "result": work(q.put).model_dump()})
         except AppError as e:
-            log.warning("upload %r: %s %s (%s)", name, e.code, e.detail, e.msg_id)
-            if job_id is not None:
-                jobstore.fail_job(job_id, e.payload()["error"])
+            log.warning("%s: %s %s (%s)", what, e.code, e.detail, e.msg_id)
             q.put({"done": True, "error": e.payload()["error"]})
         except Exception as e:                                # 처리 못 한 오류도 스트림 형식으로
-            log.exception("streamed upload failed")
-            if job_id is not None:
-                jobstore.fail_job(job_id, {"code": "INTERNAL", "msg_id": None,
-                                            "message": "서버 내부 오류가 발생했습니다.",
-                                            "detail": str(e)[:300]})
+            log.exception("streamed %s failed", what)
             q.put({"done": True, "error": {"code": "INTERNAL", "msg_id": None,
                                            "message": "서버 내부 오류가 발생했습니다.", "detail": str(e)[:300]}})
 
@@ -123,38 +122,53 @@ def upload(request: Request, file: UploadFile = File(...),
     tracked = jobstore.create_upload_job(name, _ai(request))  # 알약용: 서버 등록은 요청 도착 즉시
     tracked_id = tracked["job_id"]
     jobstore.wait_extract_turn(tracked_id)                     # 추출은 한 번에 하나씩 (FIFO)
-    if stream:
-        return StreamingResponse(_upload_events(_ai(request), cfg, data, name, kind, image_ocr, tracked_id),
-                                 media_type="application/x-ndjson")
-    try:
-        ex = extract.extract(data, kind, _ai(request), cfg, image_ocr=image_ocr,
-                             on_progress=lambda ev: _record_extract(tracked_id, ev))
-        res = _store_upload(cfg, data, name, kind, ex, image_ocr)
+    ai = _ai(request)
+
+    def work(progress=None) -> UploadResponse:
+        """추출 → 저장. 진행은 작업 레지스트리(알약)에 기록하고, 스트리밍이면 화면에도 보낸다.
+        끝나면 작업에 문서를 연결하고, 실패하면 작업을 실패로 표시한다 (다음 업로드의 추출 차례가 풀리도록)."""
+        on_progress = _track_extract(tracked_id, progress) if progress else (lambda ev: _record_extract(tracked_id, ev))
+        try:
+            res = _store_upload(cfg, data, name, kind,
+                                extract.extract(data, kind, ai, cfg, image_ocr=image_ocr, on_progress=on_progress), image_ocr)
+        except AppError as e:
+            jobstore.fail_job(tracked_id, e.payload()["error"])
+            raise
+        except Exception as e:                                 # 공용 500 핸들러(스트리밍이면 _stream_events)가 로그·응답 처리
+            jobstore.fail_job(tracked_id, {"code": "INTERNAL", "msg_id": None,
+                                           "message": "서버 내부 오류가 발생했습니다.", "detail": str(e)[:300]})
+            raise
         jobstore.link_document(tracked_id, res.document_id, res.file_name)
         return res
-    except AppError as e:
-        jobstore.fail_job(tracked_id, e.payload()["error"])
-        raise
-    except Exception as e:                                     # 공용 500 핸들러가 로그·응답 처리
-        jobstore.fail_job(tracked_id, {"code": "INTERNAL", "msg_id": None,
-                                       "message": "서버 내부 오류가 발생했습니다.", "detail": str(e)[:300]})
-        raise
+
+    if stream:
+        return StreamingResponse(_stream_events(f"upload {name!r}", work), media_type="application/x-ndjson")
+    return work()
 
 
 # ------------------------------------------------------------------ IF-02
 @router.post("/{doc_id}/summary", response_model=SummaryResponse, summary="IF-02 키워드 분류 및 요약")
-def summarize_document(doc_id: int, request: Request, background: BackgroundTasks, body: SummaryRequest | None = None):
+def summarize_document(doc_id: int, request: Request, body: SummaryRequest | None = None,
+                       stream: bool = Query(False, description="1 이면 진행 상황(조각 메모·구간·최종 요약)을 NDJSON 줄로 보내고 마지막 줄에 결과")):
     cfg = config.get()
     _doc_or_404(doc_id)
+    body = body or SummaryRequest()
+    ai = _ai(request)
+    if stream:
+        work = lambda progress: _summarize(doc_id, ai, cfg, body, progress)   # noqa: E731
+        return StreamingResponse(_stream_events(f"summary {doc_id}", work), media_type="application/x-ndjson")
+    return _summarize(doc_id, ai, cfg, body)
+
+
+def _summarize(doc_id: int, ai, cfg: dict, body: SummaryRequest, on_progress=None) -> SummaryResponse:
+    """한 번에 한 파일: 파이프라인을 점유하고 통째로 처리 (변환·인식·OCR·임베딩·요약 직렬, D24).
+    스트리밍(?stream=1)이면 이 함수가 스트림 스레드에서 돈다."""
     from ..services import jobs as jobstore
-    # 한 번에 한 파일: 파이프라인을 점유하고 통째로 처리 (변환·인식·OCR·임베딩·요약 직렬)
     jobstore.wait_acquire_pipeline()
     try:
-        body = body or SummaryRequest()
         llm = normalize_llm(body.llm)
         pages = db.get_pages(doc_id)
-        ai = _ai(request)
-        summary, keywords, model, took = summarize.summarize(pages, llm, ai, cfg, mode=body.mode)
+        summary, keywords, model, took = summarize.summarize(pages, llm, ai, cfg, mode=body.mode, on_progress=on_progress)
         db.save_summary(doc_id, summary, keywords, llm, model, round(took, 2))
         search.index_safely(doc_id, ai, cfg)   # 임베딩 색인도 점유 안에서 (다음 파일과 겹치지 않게)
         log.info("summary document=%s llm=%s mode=%s sections=%d model=%s keywords=%d elapsed=%.2fs",
@@ -167,14 +181,15 @@ def summarize_document(doc_id: int, request: Request, background: BackgroundTask
 
 # ------------------------------------------------------------------ IF-03
 @router.get("", response_model=ListResponse, summary="IF-03 문서 목록·검색 (문서명·키워드)")
-def list_documents(q: str | None = None, page: int = Query(1, ge=1)):
+def list_documents(request: Request, q: str | None = None, page: int = Query(1, ge=1)):
     size = int(config.get().get("search", {}).get("page_size", 10))
-    rows, total = db.list_documents(q, page, size)                    # 행 = 요약 결과 (문서 × 방식)
+    rows, total = db.list_documents(q, page, size, _ai(request).embed_model())   # 행 = 요약 결과 (문서 × 방식)
     kws = db.keywords_for_results([(d["id"], d["summary_mode"]) for d in rows if d["summary_mode"]])   # 한 번에
     items = [ListItem(document_id=d["id"], file_name=d["file_name"], created_at=d["created_at"],
                       page_count=d["page_count"], keywords=kws.get((d["id"], d["summary_mode"]), []),
                       summarized=d["summary_mode"] is not None, mode=d["summary_mode"],
-                      summarized_at=d["summarized_at"], result_count=d["result_count"], doc_modes=d["doc_modes"])
+                      summarized_at=d["summarized_at"], result_count=d["result_count"], doc_modes=d["doc_modes"],
+                      index_status=d["index_state"], index_error=d["index_error"] if d["index_state"] == "failed" else None)
              for d in rows]
     return ListResponse(items=items, total=total, page=page, page_size=size)
 

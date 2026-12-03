@@ -1,4 +1,6 @@
 """서비스 함수 단위 테스트."""
+import pytest
+
 from app.services.extract import clean_ocr_text
 from app.services.search import chunk_pages
 from app.services.summarize import _clean, _parse, find_pages, split_chunks
@@ -92,3 +94,40 @@ def test_split_sections_without_structure_falls_back_to_pages():
 def test_split_sections_short_document_is_not_split():
     from app.services.summarize import split_sections
     assert split_sections([_p(1, "[제목] A\n[본문] 짧은 글"), _p(2, "[제목] B\n[본문] 짧은 글")], 1500, 8) == []
+
+
+def test_chunked_summary_respects_max_chars():
+    from app.services.ai import FakeAI
+    from app.services.summarize import summarize
+
+    class RecordingAI(FakeAI):
+        def __init__(self):
+            self.prompts = []
+
+        def chat(self, llm, system, prompt, schema=None):
+            self.prompts.append(prompt)
+            return super().chat(llm, system, prompt, schema)
+
+    ai = RecordingAI()
+    summarize([_p(1, "가" * 100 + "LIMIT_EXCEEDED"), _p(2, "EXCLUDED_PAGE")],
+              "local", ai, {"summary": {"max_chars": 100, "chunk_chars": 40}})
+    assert len(ai.prompts) == 4  # 조각 3개 + 최종 요약
+    assert all("LIMIT_EXCEEDED" not in p and "EXCLUDED_PAGE" not in p for p in ai.prompts)
+
+
+@pytest.mark.parametrize("vectors", [[], [[0.0] * 1024], [[0.0] * 1024, [0.0]]])
+def test_index_rejects_incomplete_or_invalid_embeddings(monkeypatch, vectors):
+    from app.errors import AIFailed
+    from app.services import search
+    from app.services.ai import FakeAI
+
+    class BrokenAI(FakeAI):
+        def embed(self, texts):
+            return vectors, self.embed_model()
+
+    saved = []
+    monkeypatch.setattr(search.db, "get_pages", lambda _: [_p(1, "abcd")])
+    monkeypatch.setattr(search.db, "save_chunks", lambda *args: saved.append(args))
+    with pytest.raises(AIFailed):
+        search.index_document(1, BrokenAI(), {"search": {"chunk_chars": 2}})
+    assert saved == []

@@ -263,12 +263,16 @@ def _where(a: int, b: int) -> str:
     return f"p.{a}" if a == b else f"p.{a}~{b}"
 
 
-def _json_chat(ai: AIService, llm: str, prompt: str, schema: dict, clean) -> tuple[dict, str]:
-    """JSON 스키마로 요청하고, 깨지면 한 번 더 요청한다."""
+def _json_chat(ai: AIService, llm: str, prompt: str, schema: dict, clean, on_attempt=None,
+               on_text=None) -> tuple[dict, str]:
+    """JSON 스키마로 요청하고, 깨지면 한 번 더 요청한다. on_attempt: 시도마다 (화면의 생성 중 글을 비움)."""
     last_err, model = None, ""
+    stream = {"on_text": on_text} if on_text else {}
     for attempt in range(2):
+        if on_attempt:
+            on_attempt()
         raw, model = ai.chat(llm, SYSTEM, prompt if attempt == 0 else prompt + "\n\n반드시 JSON 객체 하나만 출력하라.",
-                             schema=schema)
+                             schema=schema, **stream)
         try:
             return clean(_parse(raw)), model
         except (ValueError, json.JSONDecodeError, AttributeError) as e:
@@ -286,22 +290,17 @@ def _clean_section(d: dict) -> dict:
     return out
 
 
-def summarize_sections(sections: list[dict], llm: str, ai: AIService, cfg: dict,
-                       on_progress=None) -> list[dict]:
+def summarize_sections(sections: list[dict], llm: str, ai: AIService, cfg: dict, on_progress=None) -> list[dict]:
     """구간마다 요약 → [{title, page_from, page_to, summary, key_points[str]}].
     한 구간이 chunk_chars 보다 길면 먼저 조각 메모를 만든 뒤 그 메모로 구간 요약."""
     sc = cfg.get("summary", {})
     chunk_chars = int(sc.get("chunk_chars", 6000))
     n_points = (sc.get("sections") or {}).get("key_points", "2~4")
     out = []
-    total = len(sections)
     for i, sec in enumerate(sections, 1):
         if on_progress:
-            try:
-                on_progress({"stage": "summarizing", "section": i, "sections": total,
-                             "title": sec.get("heading") or sec.get("title") or ""})
-            except Exception:
-                pass
+            on_progress({"step": "section", "page": i, "pages": len(sections),
+                         "title": sec.get("heading") or sec.get("title") or ""})
         where = _where(sec["page_from"], sec["page_to"])
         text = sec["text"]
         if len(text) > chunk_chars:
@@ -324,24 +323,29 @@ MODES = ("default", "sections")
 def summarize(pages: list[dict], llm: str, ai: AIService, cfg: dict,
               mode: str = "default", on_progress=None) -> tuple[dict, list[dict], str, float]:
     """(summary{overview,key_points,conclusion,mode,sections}, keywords[{word,category,pages}], 모델명, 소요 초).
-    mode="sections" 이면 구간별 요약도 만든다 (나눌 수 없으면 sections=[])."""
+    mode="sections" 이면 구간별 요약도 만든다 (나눌 수 없으면 sections=[]).
+    on_progress: 단계 알림 {"step": "note"|"section"|"final", "page": i, "pages": n} (final 은 0/0).
+    최종 요약 단계에서는 생성 중인 JSON 조각도 {"step": "final", ..., "delta": 조각} 으로 알린다.
+    구간 단계에는 "title"(구간 첫 제목)도 붙는다. 알림을 받는 쪽이 실패해도 요약은 계속한다 (작업 큐·스트리밍 공용)."""
+    def progress(ev: dict) -> None:
+        if on_progress:
+            try:
+                on_progress(ev)
+            except Exception:                                     # 화면 알림 실패가 요약을 멈추지 않게
+                log.debug("progress callback failed", exc_info=True)
     sc = cfg.get("summary", {})
     t0 = time.perf_counter()
     max_chars = int(sc.get("max_chars", 60000))
-    full = "\n\n".join(f"[p.{p['page_no']}]\n{p['text']}" for p in pages if p["text"].strip())
+    limited_pages = _limit_pages(pages, max_chars)
+    full = "\n\n".join(f"[p.{p['page_no']}]\n{p['text']}" for p in limited_pages if p["text"].strip())
     full = full[:max_chars]
     chunk_chars = int(sc.get("chunk_chars", 6000))
 
     sections: list[dict] = []
-    if on_progress:
-        try:
-            on_progress({"stage": "summarizing"})
-        except Exception:
-            pass
     if mode == "sections":
         ss = sc.get("sections") or {}
-        parts = split_sections(_limit_pages(pages, max_chars), int(ss.get("min_chars", 1500)), int(ss.get("max_sections", 8)))
-        sections = summarize_sections(parts, llm, ai, cfg, on_progress=on_progress) if parts else []
+        parts = split_sections(limited_pages, int(ss.get("min_chars", 1500)), int(ss.get("max_sections", 8)))
+        sections = summarize_sections(parts, llm, ai, cfg, progress) if parts else []
         log.info("구간 요약: %d개 %s", len(sections), [_where(s["page_from"], s["page_to"]) for s in sections])
 
     if sections:                                                  # 구간 요약을 합쳐 전체 요약
@@ -350,13 +354,9 @@ def summarize(pages: list[dict], llm: str, ai: AIService, cfg: dict,
             for s in sections)
     elif len(full) > chunk_chars:                                 # map → reduce (FR-06)
         notes = []
-        chunks = split_chunks(pages, chunk_chars)
+        chunks = split_chunks(limited_pages, chunk_chars)
         for i, (where, text) in enumerate(chunks, 1):
-            if on_progress:
-                try:
-                    on_progress({"stage": "summarizing", "part": i, "parts": len(chunks)})
-                except Exception:
-                    pass
+            progress({"step": "note", "page": i, "pages": len(chunks)})
             out, _ = ai.chat(llm, SYSTEM, CHUNK_PROMPT.format(where=where, text=text))
             notes.append(f"({where})\n{out.strip()}")
         source = "다음은 긴 문서를 부분별로 정리한 메모이다.\n\n" + "\n\n".join(notes)
@@ -365,14 +365,18 @@ def summarize(pages: list[dict], llm: str, ai: AIService, cfg: dict,
 
     def final_req(text: str) -> str:
         return FINAL_PROMPT.format(n_points=sc.get("key_points", "3~7"), n_kw=sc.get("keywords", "5~10"), text=text)
+
+    # 다시 시도하면 조각 없는 final 알림으로 화면의 생성 중 글을 비운다
+    delta = (lambda piece: progress({"step": "final", "page": 0, "pages": 0, "delta": piece})) if on_progress else None
+    stream = {"on_attempt": lambda: progress({"step": "final", "page": 0, "pages": 0}), "on_text": delta}
     try:
-        data, model = _json_chat(ai, llm, final_req(source), SCHEMA, _clean)
+        data, model = _json_chat(ai, llm, final_req(source), SCHEMA, _clean, **stream)
     except AIFailed as e:
-        # 긴 문서(HWP 변환본 등 토큰 밀도 높은 원문)는 합친 메모도 ctx 를 넘길 수 있다 — 자르고 한 번만 재시도
+        # 긴 문서(HWP 변환본 등 토큰 밀도 높은 원문)는 합친 메모도 ctx 를 넘길 수 있다 — 자르고 한 번만 재시도 (sud-ws)
         if not any(w in str(e).lower() for w in ("context", "exceed", "tokens")):
             raise
         log.warning("요약 컨텍스트 초과로 잘라서 재시도: %s", str(e)[:200])
-        data, model = _json_chat(ai, llm, final_req(source[:4000]), SCHEMA, _clean)
+        data, model = _json_chat(ai, llm, final_req(source[:4000]), SCHEMA, _clean, **stream)
     data.update(mode=mode, sections=sections)
     keywords = [{**k, "pages": find_pages(k["word"], pages)} for k in data.pop("keywords")]
     return data, keywords, model, time.perf_counter() - t0

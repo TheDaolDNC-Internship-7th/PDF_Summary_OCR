@@ -32,8 +32,9 @@ let pollTimer: ReturnType<typeof setInterval> | null = null
 function emit() { listeners.forEach((l) => l()) }
 function findJob(id: string) { return state.jobs.find((j) => j.job_id === id) }
 
-function applySnapshot(jobs: JobInfo[], totalActive: number) {
-  state = { jobs, totalActive, connected: true }
+function applySnapshot(jobs: JobInfo[] | undefined, totalActive: number | undefined) {
+  // 응답 모양이 예상과 다르면(작업 API 가 없는 백엔드 등) 빈 목록으로 — 화면 전체가 멈추지 않게 (병합 후 e2e 에서 발견)
+  state = { jobs: Array.isArray(jobs) ? jobs : [], totalActive: typeof totalActive === 'number' ? totalActive : 0, connected: true }
   emit()
   settleWaiters()
 }

@@ -15,6 +15,8 @@ try {
     if (url.pathname === '/api/documents/2') await detailGate
     let body
     if (url.pathname === '/api/config') body = { ai: { mode: 'fake', ocr: [], llm: {}, embedding: null } }
+    else if (url.pathname === '/api/jobs') body = { items: [], total_active: 0 }           // 작업 큐 (sud-ws) — 진행 중 없음
+    else if (url.pathname.endsWith('/active-job')) body = null
     else if (url.pathname === '/api/documents') body = { items: [1, 2].map((id) => ({ document_id: id, file_name: id === 1 ? 'missing.pdf' : 'next.pdf', created_at: '2026-12-01', keywords: [] })), total: 2, page: 1, page_size: 10 }
     else if (url.pathname.endsWith('/file')) {
       await route.fulfill({ status: fileStatus, contentType: 'application/json', body: JSON.stringify({ error: { code: 'NOT_FOUND', message: '문서를 찾을 수 없습니다.' } }) })

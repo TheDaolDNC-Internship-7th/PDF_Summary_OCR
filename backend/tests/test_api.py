@@ -97,6 +97,20 @@ def test_long_document_is_summarized_in_chunks(make_client, digital_pdf):       
     assert ai.calls.count(False) >= 2 and ai.calls[-1] is True, ai.calls      # 조각 메모 여러 번 → 마지막 JSON
 
 
+def test_summary_stream_reports_notes_then_final(make_client, digital_pdf):
+    with make_client(patch={"summary": {"chunk_chars": 200}}) as c:
+        doc = upload(c, digital_pdf, "r.pdf").json()["document_id"]
+        r = c.post(f"/api/documents/{doc}/summary?stream=1", json={})
+    assert r.status_code == 200, r.text
+    lines = [json.loads(ln) for ln in r.text.strip().split("\n")]
+    assert lines[-1]["done"] is True and lines[-1]["result"]["summary"]["overview"]
+    steps = [(e["step"], e["page"], e["pages"]) for e in lines[:-1]]
+    notes = [x for x in steps if x[0] == "note"]
+    assert len(notes) >= 2 and notes[0][1] == 1 and steps[-1] == ("final", 0, 0), steps
+    draft = "".join(e.get("delta", "") for e in lines[:-1])          # 최종 요약 JSON 이 조각으로 흘러옴
+    assert json.loads(draft)["overview"]                              # 정리(_clean) 전 원문이라 결과와 글자는 다를 수 있음
+
+
 def test_section_summary_mode(make_client, digital_pdf):
     """요약 방식 '구간별': 구간마다 요약 + 전체 요약. 상세·다운로드에도 남는다."""
     ai = CountingAI()

@@ -43,6 +43,11 @@ BEGIN
     END IF;
 END $$;
 CREATE INDEX IF NOT EXISTS ix_documents_file_name_trgm ON documents USING gin (file_name gin_trgm_ops);
+-- v0.26: 유사 검색 색인 결과 (화면에 드러내기). NULL = 아직 시도 안 함. 화면의 상태는 '현재 임베딩 모델의 청크가 있는가' 와 함께 판단
+ALTER TABLE documents ADD COLUMN IF NOT EXISTS index_status VARCHAR(10)
+    CHECK (index_status IN ('pending', 'ok', 'failed'));
+ALTER TABLE documents ADD COLUMN IF NOT EXISTS index_error VARCHAR(300);     -- 실패 이유 (화면용 짧은 문장, 자세한 건 로그)
+ALTER TABLE documents ADD COLUMN IF NOT EXISTS indexed_at TIMESTAMPTZ;
 
 -- 3.2 pages: 페이지 원문 (FR-03·04)
 CREATE TABLE IF NOT EXISTS pages (

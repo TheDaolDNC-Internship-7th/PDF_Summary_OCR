@@ -208,6 +208,10 @@ body.resizing { cursor: col-resize; user-select: none; }
 
 /* SCR-02 처리 중 / 오류 */
 .state-box { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 70px 20px; text-align: center; }
+.draft-summary { width: 100%; max-width: 640px; margin-top: 10px; padding: 14px 16px; text-align: left; line-height: 1.6;
+  border: 1px dashed var(--line); border-radius: var(--radius); opacity: .85; }
+.draft-summary p { margin: 0 0 8px; }
+.draft-summary ul { margin: 0; padding-left: 18px; }
 .state-box.error { border: 1px solid #f0c2be; background: #fff8f7; border-radius: 8px; margin-top: 14px; }
 .state-title { font-size: 16px; font-weight: 600; }
 .elapsed { font-variant-numeric: tabular-nums; }
@@ -330,6 +334,12 @@ mark.flash, .page-text.flash { box-shadow: 0 0 0 3px #ffb020 !important; border-
 .doc-table .num { text-align: right; width: 80px; }
 /* 이름 옆 삭제: 평소엔 숨고, 행 호버·포커스 때만 나타나는 휴지통 아이콘 */
 .name-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+/* 유사 검색 색인 상태 (v0.26) */
+.index-tag { flex: none; font-size: 11px; padding: 1px 7px; border-radius: 99px; white-space: nowrap; cursor: help; }
+.index-tag.failed { background: #fdeceb; color: var(--danger); }
+.index-tag.missing { background: #fff6e5; color: #9a6400; }
+.index-tag.pending { background: #eef0f3; color: var(--muted); }
+.reindex-btn { flex: none; padding: 1px 8px; font-size: 12px; }
 .name-row .muted { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .name-text { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
 .row-del { flex: none; width: 28px; height: 28px; border-radius: 50%; border: 1px solid transparent;

@@ -107,6 +107,9 @@ class ListItem(BaseModel):                       # 행 = 요약 결과 (문서 �
     summarized_at: str | None = None             # 이 결과를 만든 시각
     result_count: int = 0                        # 이 문서에 저장된 요약 결과 수 (삭제 안내용: 1이면 파일까지 지워짐)
     doc_modes: list[SummaryMode] = []            # 이 문서(업로드)에 저장된 요약 방식들 — 삭제하면 무엇이 남는지 안내
+    # 유사 검색 색인 상태 (v0.26): ok | failed | pending(색인 중) | missing(요약됐지만 색인 없음) | None(요약 전)
+    index_status: Literal["ok", "failed", "pending", "missing"] | None = None
+    index_error: str | None = None               # failed 일 때 화면용 이유
 
 
 class DeleteResponse(BaseModel):                 # 결과 삭제
@@ -159,3 +162,16 @@ class SimilarItem(BaseModel):
 class SimilarResponse(BaseModel):                # IF-06
     items: list[SimilarItem]
     indexed_documents: int
+    summarized_documents: int = 0                # 요약된 문서 수 — indexed 보다 많으면 일부가 검색 대상에서 빠진 것 (v0.26)
+    failed_documents: int = 0                    # 그중 색인 실패로 빠진 문서 수
+
+
+class ReindexFailure(BaseModel):
+    document_id: int
+    error: str
+
+
+class ReindexResponse(BaseModel):                # 다시 색인 (v0.26)
+    indexed: int
+    failed: list[ReindexFailure]
+    model: str

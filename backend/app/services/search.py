@@ -1,6 +1,9 @@
 """유사 문서 검색 (FR-14, IF-06).
 
 요약이 끝난 문서는 본문을 청크로 나눠 임베딩해 저장한다(백그라운드).
+- 색인 결과는 문서마다 기록한다 (documents.index_status = pending | ok | failed, index_error) — 실패가 화면에 드러나게 (v0.26)
+- 임베딩 서버가 '입력이 너무 길다' 로 거절하면 그 청크를 반으로 나눠 다시 보낸다. 묶음이 실패하면 하나씩 다시 —
+  청크 하나 때문에 문서 전체가 빠지지 않게 (실측: 800자 청크가 515~798토큰 → 서버 한도 512토큰 초과)
 - 질의 문장: 질의 벡터와 각 문서 청크의 최대 유사도
 - 기준 문서: 그 문서 청크들의 평균 벡터로 같은 방식 (자기 자신 제외)
 유사도 계산은 PostgreSQL pgvector 가 한다 (코사인 거리 <=>, HNSW 인덱스).
@@ -8,11 +11,12 @@
 from __future__ import annotations
 
 import logging
+import re
 
 import numpy as np
 
 from .. import db
-from ..errors import AIFailed, NotFound
+from ..errors import AIFailed, AITimeout, AIUnavailable, IndexFailed, NotFound
 from .ai import AIService
 
 from model_bench.text_blocks import strip_block_markers
@@ -38,29 +42,125 @@ def chunk_pages(pages: list[dict], size: int) -> list[dict]:
     return out
 
 
+EMBED_BATCH = 16
+MIN_SPLIT_CHARS = 40                    # 이보다 짧으면 더 나누지 않음 (같은 오류가 반복되면 실패로)
+_TOO_LONG = re.compile(r"too large|physical batch|exceeds? the context|context length|too long", re.I)
+
+
+def _too_long(e: Exception) -> bool:
+    return bool(_TOO_LONG.search(str(e)))
+
+
+def _halves(text: str) -> tuple[str, str]:
+    """가운데에서 가장 가까운 줄바꿈·띄어쓰기에서 둘로 (없으면 정확히 반)."""
+    mid = len(text) // 2
+    cut = max(text.rfind("\n", 0, mid), text.rfind(" ", 0, mid))
+    if cut < len(text) // 4:                          # 앞쪽 너무 멀리면 뒤쪽 경계, 그것도 없으면 반
+        nxt = [i for i in (text.find("\n", mid), text.find(" ", mid)) if i != -1]
+        cut = min(nxt) if nxt and min(nxt) < len(text) * 3 // 4 else mid
+    return text[:cut].strip(), text[cut:].strip()
+
+
+def _check(v: list, n: int) -> None:
+    """v0.25 응답 검증 — 개수·차원이 맞지 않으면 다시 보내도 소용없으므로 바로 실패."""
+    if len(v) != n:
+        raise AIFailed(f"임베딩 응답 개수 {len(v)} ≠ 요청 문단 수 {n}")
+    if any(len(vector) != db.EMBED_DIM for vector in v):
+        raise AIFailed(f"임베딩 차원이 DB 컬럼 VECTOR({db.EMBED_DIM})과 다름")
+
+
+def _embed_chunks(ai: AIService, chunks: list[dict], depth: int = 0) -> tuple[list[dict], str]:
+    """청크들을 임베딩해 [{page_no, text, vector}] (너무 긴 청크는 나뉘어 여러 개가 될 수 있음)."""
+    try:
+        v, model = ai.embed([c["text"] for c in chunks])
+    except (AIUnavailable, AITimeout):
+        raise                                          # 모델이 없거나 느림 — 나눠도 소용없음
+    except AIFailed as e:
+        if len(chunks) > 1:                            # 묶음 실패 → 하나씩 (문제 청크만 골라내기)
+            out, model = [], ai.embed_model()
+            for c in chunks:
+                part, model = _embed_chunks(ai, [c], depth)
+                out += part
+            return out, model
+        c = chunks[0]
+        if _too_long(e) and len(c["text"]) > MIN_SPLIT_CHARS and depth < 8:
+            a, b = _halves(c["text"])
+            log.info("임베딩 입력이 길어 청크를 나눔 page=%s %d자 → %d+%d자", c["page_no"], len(c["text"]), len(a), len(b))
+            pa, model = _embed_chunks(ai, [{**c, "text": a}], depth + 1)
+            pb, model = _embed_chunks(ai, [{**c, "text": b}], depth + 1)
+            return pa + pb, model
+        raise
+    _check(v, len(chunks))
+    return [{**c, "vector": vec} for c, vec in zip(chunks, v)], model
+
+
 def index_document(doc_id: int, ai: AIService, cfg: dict) -> int:
     pages = db.get_pages(doc_id)
     chunks = chunk_pages(pages, int(cfg.get("search", {}).get("chunk_chars", 800)))
     if not chunks:
         return 0
-    vectors, model = [], ai.embed_model()
-    for i in range(0, len(chunks), 16):
-        v, model = ai.embed([c["text"] for c in chunks[i:i + 16]])
-        vectors += v
-    dim = len(vectors[0]) if vectors else 0
-    if dim != db.EMBED_DIM:
-        raise AIFailed(f"임베딩 차원 {dim} ≠ DB 컬럼 VECTOR({db.EMBED_DIM}). 임베딩 모델을 바꿨다면 스키마도 바꿔야 함")
-    db.save_chunks(doc_id, [{**c, "vector": v} for c, v in zip(chunks, vectors)], model)
-    log.info("indexed document=%s chunks=%d model=%s", doc_id, len(chunks), model)
-    return len(chunks)
+    done, model = [], ai.embed_model()
+    for i in range(0, len(chunks), EMBED_BATCH):
+        part, model = _embed_chunks(ai, chunks[i:i + EMBED_BATCH])
+        done += part
+    db.save_chunks(doc_id, done, model)
+    log.info("indexed document=%s chunks=%d (원래 %d) model=%s", doc_id, len(done), len(chunks), model)
+    return len(done)
+
+
+def friendly_error(e: Exception) -> str:
+    """화면에 보여 줄 짧은 실패 이유 (자세한 내용은 로그)."""
+    if isinstance(e, AIUnavailable):
+        return "임베딩 모델을 쓸 수 없습니다 (모델 목록에서 상태 확인)"
+    if isinstance(e, AITimeout):
+        return "임베딩 모델 응답 시간 초과"
+    if _too_long(e):
+        return "문단이 너무 길어 임베딩 모델이 처리하지 못했습니다"
+    if "차원" in str(e) or "응답 개수" in str(e):
+        return "임베딩 모델 응답이 올바르지 않습니다 (모델 설정 확인)"
+    return "임베딩 모델 오류"
+
+
+def index_and_record(doc_id: int, ai: AIService, cfg: dict) -> int:
+    """색인하고 결과(ok/failed)를 문서에 기록. 실패하면 IndexFailed (화면용 이유 포함)."""
+    db.set_index_status(doc_id, "pending")
+    try:
+        n = index_document(doc_id, ai, cfg)
+    except Exception as e:
+        reason = friendly_error(e)
+        db.set_index_status(doc_id, "failed", reason)
+        log.warning("임베딩 색인 실패 document=%s: %s", doc_id, e)
+        raise IndexFailed(str(e)[:300], message=f"유사 검색용 색인을 만들지 못했습니다: {reason}") from e
+    db.set_index_status(doc_id, "ok")
+    return n
 
 
 def index_safely(doc_id: int, ai: AIService, cfg: dict) -> None:
-    """요약 응답 후 백그라운드에서 실행 — 실패해도 요약 결과에는 영향 없음."""
+    """요약 응답 후 백그라운드에서 실행 — 실패해도 요약 결과에는 영향 없음. 결과는 문서에 기록돼 목록에 보인다."""
     try:
-        index_document(doc_id, ai, cfg)
-    except Exception as e:
+        index_and_record(doc_id, ai, cfg)
+    except IndexFailed:
+        pass                                           # 이미 기록·로그 남김
+    except Exception as e:                             # 기록 자체가 실패한 경우 (문서가 그새 삭제됨 등)
         log.warning("임베딩 색인 실패 document=%s: %s", doc_id, e)
+
+
+def reindex(ai: AIService, cfg: dict, document_id: int | None = None) -> dict:
+    """다시 색인. document_id 가 없으면 현재 모델로 색인이 없는 요약된 문서 모두 — 하나가 실패해도 다음 문서 계속."""
+    if document_id is not None:
+        if db.get_document(document_id) is None:
+            raise NotFound(f"document {document_id}")
+        todo = [document_id]
+    else:
+        todo = db.documents_without_chunks(ai.embed_model())
+    ok, failed = [], []
+    for d in todo:
+        try:
+            index_and_record(d, ai, cfg)
+            ok.append(d)
+        except IndexFailed as e:
+            failed.append({"document_id": d, "error": e.message})
+    return {"indexed": len(ok), "failed": failed, "model": ai.embed_model()}
 
 
 def similar(ai: AIService, cfg: dict, q: str | None = None, document_id: int | None = None,
@@ -73,8 +173,8 @@ def similar(ai: AIService, cfg: dict, q: str | None = None, document_id: int | N
         if db.get_document(document_id) is None:
             raise NotFound(f"document {document_id}")
         qv = db.document_centroid(document_id, model)
-        if qv is None:                                  # 아직 색인 전이면 지금 만든다
-            index_document(document_id, ai, cfg)
+        if qv is None:                                  # 아직 색인 전이면 지금 만든다 (실패하면 IndexFailed — '요약 실패' 가 아님)
+            index_and_record(document_id, ai, cfg)
             qv = db.document_centroid(document_id, model)
             indexed = db.indexed_count(model)
         if qv is None:

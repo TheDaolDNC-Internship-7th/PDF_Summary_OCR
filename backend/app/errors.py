@@ -50,6 +50,12 @@ class AIFailed(AppError):
     message = "요약에 실패했습니다. 다시 시도하거나 다른 모델을 선택해 주세요."
 
 
+class IndexFailed(AppError):
+    """유사 검색용 임베딩 색인 실패 (v0.26) — 요약 실패(MSG-04)와 구분한다."""
+    status, code, msg_id = 502, "INDEX_FAILED", None
+    message = "유사 검색용 색인을 만들지 못했습니다."
+
+
 class AITimeout(AIFailed):
     status, code = 504, "AI_TIMEOUT"
 

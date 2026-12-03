@@ -1,9 +1,10 @@
 // Axios 공통 인스턴스 + API 함수. 오류 응답은 여기 한 곳에서 화면 메시지(MSG)로 바꾼다 (화면 정의서 4장).
-import axios, { AxiosError } from 'axios'
+import axios, { AxiosError, type AxiosRequestConfig } from 'axios'
 import { newStreamState, pushText, type ExtractProgress } from '../lib/progress'
 import { MSG, type MsgId } from '../messages'
 import type {
-  ClientConfig, DeleteResponse, DocumentDetail, JobInfo, JobListResponse, ListResponse, SimilarResponse, SummaryMode, SummaryResponse, UploadResponse,
+  ClientConfig, DeleteResponse, DocumentDetail, JobInfo, JobListResponse, ListResponse, ReindexResponse, SimilarResponse,
+  SummaryMode, SummaryResponse, UploadResponse,
 } from './types'
 
 export const http = axios.create({ baseURL: '/api' })
@@ -53,6 +54,34 @@ async function call<T>(p: Promise<{ data: T }>, fallback?: MsgId): Promise<T> {
   }
 }
 
+/** ?stream=1 NDJSON 응답: 누적 응답 텍스트에서 완성된 줄만 꺼내 진행을 알리고, 마지막 줄({done})에서 결과·오류를 꺼낸다 */
+async function postStream<T>(url: string, data: unknown, config: AxiosRequestConfig,
+                             onProgress: ((p: ExtractProgress) => void) | undefined, fallback: MsgId): Promise<T> {
+  const st = newStreamState()
+  let final: { result?: T; error?: ErrorBody['error'] } = {}
+  const feed = (fullText: string) => {
+    for (const ev of pushText(st, fullText)) {
+      if (ev.done === true) final = ev as typeof final
+      else if (typeof ev.page === 'number' && typeof ev.step === 'string') onProgress?.(ev as unknown as ExtractProgress)
+    }
+  }
+  try {
+    const res = await http.post(url, data, {
+      ...config, responseType: 'text',
+      onDownloadProgress: (e) => {
+        const xhr = (e.event?.target ?? null) as { responseText?: string } | null
+        if (xhr && typeof xhr.responseText === 'string') feed(xhr.responseText)
+      },
+    })
+    feed(typeof res.data === 'string' ? res.data : '')
+    if (final.error) throw toApiError({ response: { data: { error: final.error }, status: 422 } }, fallback)
+    if (!final.result) throw toApiError({ code: 'ECONNABORTED' }, fallback)   // 결과 없이 끊긴 스트림은 시간 초과로 안내
+    return final.result
+  } catch (err) {
+    throw toApiError(err, fallback)
+  }
+}
+
 export const api = {
   config: () => call<ClientConfig>(http.get('/config')),
 
@@ -70,38 +99,19 @@ export const api = {
     if (!opts.onExtractProgress) {
       return call<UploadResponse>(http.post('/documents', form, { timeout: opts.timeoutMs, signal: opts.signal, onUploadProgress }), 'MSG-03')
     }
-    // 스트리밍: 누적 응답 텍스트에서 완성된 줄만 꺼내 진행을 알리고, 마지막 줄({done})에서 결과·오류를 꺼낸다
-    const st = newStreamState()
-    let final: { result?: UploadResponse; error?: ErrorBody['error'] } = {}
-    const feed = (fullText: string) => {
-      for (const ev of pushText(st, fullText)) {
-        if (ev.done === true) final = ev as typeof final
-        else if (typeof ev.page === 'number' && typeof ev.step === 'string') opts.onExtractProgress?.(ev as unknown as ExtractProgress)
-      }
-    }
-    return (async () => {
-      try {
-        const res = await http.post('/documents?stream=1', form, {
-          timeout: opts.timeoutMs, signal: opts.signal, responseType: 'text', onUploadProgress,
-          onDownloadProgress: (e) => {
-            const xhr = (e.event?.target ?? null) as { responseText?: string } | null
-            if (xhr && typeof xhr.responseText === 'string') feed(xhr.responseText)
-          },
-        })
-        feed(typeof res.data === 'string' ? res.data : '')
-        if (final.error) throw toApiError({ response: { data: { error: final.error }, status: 422 } }, 'MSG-03')
-        if (!final.result) throw toApiError({ code: 'ECONNABORTED' }, 'MSG-03')   // 결과 없이 끊긴 스트림은 시간 초과로 안내
-        return final.result
-      } catch (err) {
-        throw toApiError(err, 'MSG-03')
-      }
-    })()
+    return postStream<UploadResponse>('/documents?stream=1', form,
+      { timeout: opts.timeoutMs, signal: opts.signal, onUploadProgress }, opts.onExtractProgress, 'MSG-03')
   },
 
-  /** IF-02 키워드 분류 및 요약 (로컬 모델). mode: 'sections' 이면 내용 구간별 요약도 만든다 */
-  summarize: (id: number, opts: { timeoutMs?: number; signal?: AbortSignal; mode?: SummaryMode } = {}) =>
-    call<SummaryResponse>(http.post(`/documents/${id}/summary`, { llm: 'local', mode: opts.mode ?? 'default' },
-      { timeout: opts.timeoutMs, signal: opts.signal })),
+  /** IF-02 키워드 분류 및 요약 (로컬 모델). mode: 'sections' 이면 내용 구간별 요약도 만든다.
+   *  onProgress 를 주면 ?stream=1 로 받아 조각 메모·구간·최종 요약 단계를 알린다 (NDJSON) */
+  summarize: (id: number, opts: { timeoutMs?: number; signal?: AbortSignal; mode?: SummaryMode;
+                                  onProgress?: (p: ExtractProgress) => void } = {}) => {
+    const body = { llm: 'local', mode: opts.mode ?? 'default' }
+    const config = { timeout: opts.timeoutMs, signal: opts.signal }
+    if (!opts.onProgress) return call<SummaryResponse>(http.post(`/documents/${id}/summary`, body, config))
+    return postStream<SummaryResponse>(`/documents/${id}/summary?stream=1`, body, config, opts.onProgress, 'MSG-04')
+  },
 
   /** 요약 작업 큐 (WCS 대기열·이어보기용). 등록 후 즉시 반환, WS/poll 로 완료를 본다 */
   createJob: (id: number, opts: { mode?: SummaryMode } = {}) =>
@@ -140,4 +150,8 @@ export const api = {
 
   /** IF-06 유사 문서 검색 */
   similar: (q: string) => call<SimilarResponse>(http.get('/search/similar', { params: { q } })),
+
+  /** 유사 검색 색인 다시 만들기 (v0.26). documentId 가 없으면 색인이 없는 요약된 문서 모두 — 실패한 문서는 failed 로 */
+  reindex: (documentId?: number) =>
+    call<ReindexResponse>(http.post('/search/reindex', null, { params: { document_id: documentId } }), 'MSG-05'),
 }
