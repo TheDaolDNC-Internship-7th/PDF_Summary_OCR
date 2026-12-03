@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ApiError, api, toApiError } from './api/client'
 import type { ClientConfig, DocumentDetail, JobInfo, SummaryMode } from './api/types'
+import { useJobDraft } from './lib/useJobDraft'
 import { useJobs, waitForJob, waitForJobLink } from './lib/useJobs'
 import { findActiveJob, isFollowableJob, isPillJob, jobsByDoc, jobsSnapshotDiff, waitIndex } from './lib/jobs'
 import { JobPill } from './components/JobPill'
@@ -41,7 +42,7 @@ function savedPreviewWidth(): number | null {
 type Job =
   | { stage: 'idle'; docId?: number }                                     // docId: 목록에서 연 '요약 전' 문서
   | { stage: 'loading' }                                                 // 저장 문서 상세 조회 중에는 이전 문서 ID를 보유하지 않음
-  | { stage: Stage; docId?: number; jobId?: string; uploadPct: number; startedAt: number; progress?: ExtractProgress; draft?: string }
+  | { stage: Stage; docId?: number; jobId?: string; uploadPct: number; startedAt: number; progress?: ExtractProgress }
   | { stage: 'error'; docId?: number; error: ApiError }
   | { stage: 'done'; docId: number }
 
@@ -508,7 +509,8 @@ export default function App() {
   const summaryProgress: ExtractProgress | undefined = job.stage === 'summarizing' && followedProgress
     && typeof followedProgress.step === 'string'
     ? { step: followedProgress.step, page: followedProgress.page ?? 0, pages: followedProgress.pages ?? 0 } : undefined
-  const summaryDraft = job.stage === 'summarizing' ? (followedProgress?.draft || job.draft) : undefined
+  const tailDraft = useJobDraft(job.stage === 'summarizing' ? job.jobId : undefined, (timeoutS * 10 + 60) * 1000)
+  const summaryDraft = job.stage === 'summarizing' ? (tailDraft || followedProgress?.draft) : undefined
   // 단계 문구 뒤에 구간 제목 (예: '구간별로 요약 중… 구간 2/5 · 시스템 구성')
   const jobNote = job.stage === 'summarizing' && followedProgress?.title ? ` · ${followedProgress.title}` : ''
   // 알약은 서버 확정 작업만 (업로드·추출·대기·실행). 프론트에서 지어내지 않는다.

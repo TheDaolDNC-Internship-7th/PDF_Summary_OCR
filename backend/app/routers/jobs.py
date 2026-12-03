@@ -66,6 +66,22 @@ def active_job(doc_id: int):
     return jobstore.active_for_document(doc_id)
 
 
+@router.get("/api/jobs/{job_id}/draft-tail", summary="따라가기용 최종 요약 꼬리 (새 글자만)")
+def job_draft_tail(job_id: str, since: int = 0):
+    """progress.draft 중 since 이후 추가분만 돌려준다. len 은 전체 길이.
+    draft 가 잘려(since 가 범위를 벗어나면) 처음부터 다시 준다. done 이면 끝."""
+    from ..errors import NotFound
+    job = jobstore.get_job(job_id)
+    if not job:
+        raise NotFound(f"job {job_id}")
+    draft = (job.get("progress") or {}).get("draft") or ""
+    s = max(0, since)
+    if s > len(draft):
+        s = 0                                              # 잘림(DRAFT_MAX 윈도우)·재시작 → 처음부터
+    return {"text": draft[s:], "len": len(draft),
+            "done": job.get("status") in ("done", "failed")}
+
+
 @router.websocket("/api/ws/jobs")
 async def jobs_ws(ws: WebSocket):
     await ws.accept()

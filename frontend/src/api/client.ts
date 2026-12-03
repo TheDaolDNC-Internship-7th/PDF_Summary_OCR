@@ -116,6 +116,10 @@ export const api = {
   /** 요약 작업 큐 (WCS 대기열·이어보기용). 등록 후 즉시 반환, WS/poll 로 완료를 본다 */
   createJob: (id: number, opts: { mode?: SummaryMode } = {}) =>
     call<JobInfo>(http.post('/jobs', { document_id: id, llm: 'local', mode: opts.mode ?? 'default' }), 'MSG-04'),
+  /** 따라가기용 최종 요약 꼬리: since 이후 새 글자만. WS 0.5초·폴링 2초 뭉텅이를 메운다 */
+  jobDraftTail: (jobId: string, since: number, opts: { timeoutMs?: number; signal?: AbortSignal } = {}) =>
+    call<{ text: string; len: number; done: boolean }>(
+      http.get(`/jobs/${jobId}/draft-tail`, { params: { since }, timeout: opts.timeoutMs, signal: opts.signal })),
   jobs: () => call<JobListResponse>(http.get('/jobs')),
   job: (jobId: string) => call<JobInfo>(http.get(`/jobs/${jobId}`)),
   activeJob: (docId: number) => call<JobInfo | null>(http.get(`/documents/${docId}/active-job`)),

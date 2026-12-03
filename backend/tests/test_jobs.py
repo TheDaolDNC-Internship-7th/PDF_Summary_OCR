@@ -60,6 +60,31 @@ def test_job_list_and_active_for_document(client, digital_pdf):
 def test_job_404(client):
     assert client.post("/api/jobs", json={"document_id": 999999}).status_code == 404
     assert client.get("/api/jobs/nonexistent").status_code == 404
+    assert client.get("/api/jobs/nonexistent/draft-tail").status_code == 404
+
+
+def test_draft_tail_returns_only_new_text():
+    """꼬리 API: since 이후 글자만 + 전체 길이. 범위 밖이면 처음부터."""
+    from app.services import jobs as jobstore
+    jobstore.reset()
+    try:
+        jid = jobstore.create_upload_job("r.pdf", ai=None)["job_id"]
+        from app.routers.jobs import job_draft_tail
+        assert job_draft_tail(jid) == {"text": "", "len": 0, "done": False}
+        cb = jobstore._progress_cb(jid)
+        cb({"step": "final", "page": 0, "pages": 0, "delta": '{"overview": "가'})
+        cb({"step": "final", "page": 0, "pages": 0, "delta": '나"'})
+        got = job_draft_tail(jid, since=0)
+        assert got == {"text": '{"overview": "가나"', "len": 17, "done": False}
+        assert job_draft_tail(jid, since=17) == {"text": "", "len": 17, "done": False}
+        assert job_draft_tail(jid, since=5) == {"text": 'rview": "가나"', "len": 17, "done": False}
+        cb({"step": "final", "page": 0, "pages": 0})            # 재시작 → 비움
+        full = job_draft_tail(jid, since=17)                    # 범위 밖 → 처음부터(빈 글)
+        assert full == {"text": "", "len": 0, "done": False}
+        jobstore._set(jid, status="done")
+        assert job_draft_tail(jid)["done"] is True
+    finally:
+        jobstore.reset()
 
 
 def _put_record(job_id, status, created_at, document_id=1, queued_at=None):
