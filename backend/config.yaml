@@ -108,6 +108,8 @@ ai:
       name: gemma-4-e2b:UD-Q4_K_XL
       gguf: hf://unsloth/gemma-4-E2B-it-GGUF/gemma-4-E2B-it-UD-Q4_K_XL.gguf
       think: false
+      # 요약 LLM 전용 n-gram 가속. 지원 llama-server 필요; 비활성화하려면 이 args를 제거.
+      args: ["--spec-type", "ngram-simple", "--spec-ngram-simple-size-n", "4", "--spec-ngram-simple-size-m", "8", "--spec-draft-n-max", "8"]
       options: {temperature: 0.2, max_tokens: 3072}   # 자세한 분석형 요약 (입력 조각 6000자 + 출력이 ctx 8192 안에)
 
   # 유사 문서 검색용 임베딩 (FR-14)
