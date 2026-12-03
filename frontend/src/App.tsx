@@ -246,6 +246,8 @@ export default function App() {
         const srcFile = file   // 화면 파일이 바뀌어도 이 실행은 처음 고른 파일로 간다
         setJob({ stage: 'uploading', uploadPct: 0, startedAt })
         const up = await api.upload(srcFile, {
+          // '진행 없음' 제한 시간 (client.postStream) — 쪽·그림 진행이 올 때마다 다시 잰다. 쪽 수를 곱하는 것은
+          // 앞선 업로드의 추출을 기다리는 동안(서버가 아무것도 보내지 않음) 여유를 두려는 것. HWP·Office 는 쪽 수를 몰라 1
           timeoutMs: (timeoutS * Math.max(1, preview.pages) + 60) * 1000,
           // 이 실행이 아직 화면 주인일 때만 진행을 그린다 — 처리 중에 다른 파일을 올리면(대기열) 예전 업로드의
           // 진행(예: 쪽 8/10)이 새 파일 화면에 섞여 들어가던 것 방지

@@ -106,7 +106,9 @@ def _soffice(exe: str, td: str, src: Path, target: str, timeout: float, step: st
     """soffice --convert-to target → 결과 파일 경로 (같은 폴더 다른 이름). 실패하면 ExtractFailed."""
     outdir = Path(td) / f"out_{step}"
     outdir.mkdir(exist_ok=True)
-    cmd = [exe, "--headless", f"-env:UserInstallation=file:///{td}/profile",
+    # 프로필 경로는 올바른 file URI 로 (Windows 의 역슬래시·한글 사용자 폴더를 그대로 넣으면 soffice 가 rc=1 로 바로 끝남 — DF-27)
+    profile_uri = (Path(td) / "profile").resolve().as_uri()
+    cmd = [exe, "--headless", f"-env:UserInstallation={profile_uri}",
            "--convert-to", target, "--outdir", str(outdir), str(src)]
     try:
         p = subprocess.run(cmd, capture_output=True, timeout=timeout, env=dict(os.environ))

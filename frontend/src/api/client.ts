@@ -29,7 +29,8 @@ export function toApiError(err: unknown, fallback: MsgId = 'MSG-04'): ApiError {
   if (axios.isCancel(err)) return new ApiError(MSG['MSG-04'], 'MSG-04', 'CANCELED')
   const ax = err as AxiosError<ErrorBody>
   if (ax.code === 'ECONNABORTED' || ax.code === 'ETIMEDOUT') {
-    return new ApiError(MSG['MSG-04'], 'MSG-04', 'TIMEOUT', '제한 시간 초과')
+    // 어느 단계의 시간 초과인지는 호출한 쪽이 안다 (업로드·추출 = MSG-03, 요약 = MSG-04)
+    return new ApiError(MSG[fallback], fallback, 'TIMEOUT', '제한 시간 초과')
   }
   // 스트리밍 업로드는 응답을 문자열로 받으므로 오류 본문도 먼저 JSON 으로 읽는다
   let data = ax.response?.data as ErrorBody | string | undefined
@@ -54,7 +55,11 @@ async function call<T>(p: Promise<{ data: T }>, fallback?: MsgId): Promise<T> {
   }
 }
 
-/** ?stream=1 NDJSON 응답: 누적 응답 텍스트에서 완성된 줄만 꺼내 진행을 알리고, 마지막 줄({done})에서 결과·오류를 꺼낸다 */
+/** ?stream=1 NDJSON 응답: 누적 응답 텍스트에서 완성된 줄만 꺼내 진행을 알리고, 마지막 줄({done})에서 결과·오류를 꺼낸다.
+ *
+ *  config.timeout 은 '진행 없음' 제한 시간이다: 파일을 보내는 중이거나 서버에서 진행 줄이 올 때마다 다시 잰다.
+ *  전체 시간으로 자르면 쪽·그림이 많은 문서(특히 쪽 수를 미리 모르는 HWP·Office)는 서버가 잘 처리하는 중에도
+ *  화면이 먼저 포기한다 (docs/ISSUE-hwp-upload-timeout.md). */
 async function postStream<T>(url: string, data: unknown, config: AxiosRequestConfig,
                              onProgress: ((p: ExtractProgress) => void) | undefined, fallback: MsgId): Promise<T> {
   const st = newStreamState()
@@ -65,10 +70,26 @@ async function postStream<T>(url: string, data: unknown, config: AxiosRequestCon
       else if (typeof ev.page === 'number' && typeof ev.step === 'string') onProgress?.(ev as unknown as ExtractProgress)
     }
   }
+
+  const { timeout: idleMs, signal: outer, onUploadProgress, ...rest } = config
+  const ctrl = new AbortController()
+  let timedOut = false
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const touch = () => {                                  // 진행이 있을 때마다 '진행 없음' 타이머를 다시 건다
+    if (!idleMs) return
+    clearTimeout(timer)
+    timer = setTimeout(() => { timedOut = true; ctrl.abort() }, idleMs)
+  }
+  const forwardAbort = () => ctrl.abort()                // 화면이 취소하면(다른 문서로 이동 등) 그대로 전달
+  if (outer?.aborted) ctrl.abort()
+  else outer?.addEventListener?.('abort', forwardAbort)
+  touch()
   try {
     const res = await http.post(url, data, {
-      ...config, responseType: 'text',
+      ...rest, responseType: 'text', signal: ctrl.signal,
+      onUploadProgress: (e) => { touch(); onUploadProgress?.(e) },
       onDownloadProgress: (e) => {
+        touch()
         const xhr = (e.event?.target ?? null) as { responseText?: string } | null
         if (xhr && typeof xhr.responseText === 'string') feed(xhr.responseText)
       },
@@ -78,7 +99,14 @@ async function postStream<T>(url: string, data: unknown, config: AxiosRequestCon
     if (!final.result) throw toApiError({ code: 'ECONNABORTED' }, fallback)   // 결과 없이 끊긴 스트림은 시간 초과로 안내
     return final.result
   } catch (err) {
+    if (timedOut) {
+      const min = Math.round((idleMs ?? 0) / 60000)
+      throw new ApiError(MSG[fallback], fallback, 'TIMEOUT', `제한 시간 초과 (${min}분 동안 진행 없음)`)
+    }
     throw toApiError(err, fallback)
+  } finally {
+    clearTimeout(timer)
+    outer?.removeEventListener?.('abort', forwardAbort)
   }
 }
 

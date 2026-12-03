@@ -50,12 +50,17 @@ export function DocumentList({ rows, mode, page, pages, total, loading, error, n
   const rowIds = new Set((rows ?? []).map((r) => r.document_id))
   const extraJobs = (activeJobs ?? []).filter((j) =>
     isPillJob(j) && (j.document_id == null || !rowIds.has(j.document_id)))
-  const items: DisplayItem[] = [
-    ...extraJobs.map((job): DisplayItem => ({ kind: 'job', job, time: job.created_at * 1000 })),
-    ...(rows ?? []).map((row): DisplayItem => ({
-      kind: 'row', row, time: Date.parse(row.summarized_at ?? row.created_at),
-    })),
-  ].sort((a, b) => b.time - a.time)   // 안정 정렬이라 동점이면 작업중 → 서버 순서 유지
+  const rowItems = (rows ?? []).map((row): DisplayItem => ({
+    kind: 'row', row, time: Date.parse(row.summarized_at ?? row.created_at),
+  }))
+  // 유사 문서 검색은 서버가 준 유사도 순서를 그대로 보여 준다 (최근 활동순으로 다시 섞으면 순위가 뒤바뀜).
+  // 키워드 목록만 작업중 행과 섞어 최근 활동순으로 정렬한다.
+  const items: DisplayItem[] = mode === 'similar'
+    ? rowItems
+    : [
+      ...extraJobs.map((job): DisplayItem => ({ kind: 'job', job, time: job.created_at * 1000 })),
+      ...rowItems,
+    ].sort((a, b) => b.time - a.time)   // 안정 정렬이라 동점이면 작업중 → 서버 순서 유지
   const window5 = Array.from({ length: pages }, (_, i) => i + 1).filter((n) => Math.abs(n - page) <= 2 || n === 1 || n === pages)
 
   // 페이지네이션 슬라이딩 인디케이터: 활성 번호의 실제 위치·크기를 재서 미끄러지게
