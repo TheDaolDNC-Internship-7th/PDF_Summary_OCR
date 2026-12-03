@@ -26,7 +26,7 @@ from types import SimpleNamespace
 
 import pymupdf
 
-from model_bench.routing import blocks_from_lines
+from model_bench.routing import blocks_from_lines, is_title_line
 
 log = logging.getLogger("pdfbrief.pdf_layout")
 _TABLE_WORKER_TIMEOUT = 60
@@ -141,6 +141,163 @@ def _table_markdown(table, lines: list[tuple]) -> str | None:
     return "\n".join(md + ["| " + " | ".join(r) + " |" for r in rows[1:]])
 
 
+_RULE_MIN_SPAN = 200.0   # 가로선으로 칠 최소 길이(pt) — 밑줄·장식선 제외
+_RULE_XTOL = 5.0          # 같은 표의 선으로 볼 x 범위 오차
+_RULE_MAX_GAP = 120.0     # 이보다 멀리 떨어진 선은 다른 표
+_MIN_RULES = 3            # 헤더+1행 이상
+_MIN_COLS = 2
+_FRAG_GAP = 12.0          # 같은 줄 조각으로 볼 최대 x 간격(pt)
+_CELL_GAP = 12.0          # 같은 밴드에서 이보다 벌어지면 다른 칸
+
+
+def _rule_segments(drawings: list[dict]) -> list[tuple]:
+    """가로 벡터 선 → [(x0, y, x1)] (획선·얇은 채우기 사각형 둘 다)."""
+    out = []
+    for d in drawings or []:
+        try:
+            for kind, *pts in d.get("items", []):
+                if kind != "l" or len(pts) < 2:
+                    continue
+                (x0, y0), (x1, y1) = pts[0], pts[1]
+                if abs(y1 - y0) <= 1.0 and abs(x1 - x0) >= _RULE_MIN_SPAN:
+                    out.append((min(x0, x1), (y0 + y1) / 2, max(x0, x1)))
+            r = d.get("rect")
+            if r is not None and r.width >= _RULE_MIN_SPAN and r.height <= 2.0:
+                out.append((r.x0, (r.y0 + r.y1) / 2, r.x1))
+        except (TypeError, AttributeError, IndexError):
+            continue
+    seen, uniq = set(), []
+    for x0, y, x1 in sorted(out, key=lambda s: (s[1], s[0])):
+        key = (round(x0), round(y), round(x1))
+        if key not in seen:
+            seen.add(key)
+            uniq.append((x0, y, x1))
+    return uniq
+
+
+def _infer_ruled_tables(page: pymupdf.Page, lines: list[tuple]) -> list:
+    """가로선만 있는 표(세로선 없음 → find_tables 포기)를 글자 정렬로 추론.
+    연속된 가로선 사이 밴드=행, x0 군집=열. find_tables 결과와 같은 모양
+    [{bbox, rows}] (SimpleNamespace) 으로 돌려준다. 실패하면 []."""
+    try:
+        drawings = page.get_drawings()
+    except Exception:
+        return []
+    rules = _rule_segments(drawings)
+    if len(rules) < _MIN_RULES:
+        return []
+    groups: list[list[tuple]] = []
+    for s in rules:
+        if (groups and abs(s[0] - groups[-1][-1][0]) <= _RULE_XTOL
+                and abs(s[2] - groups[-1][-1][2]) <= _RULE_XTOL
+                and s[1] - groups[-1][-1][1] <= _RULE_MAX_GAP):
+            groups[-1].append(s)
+        else:
+            groups.append([s])
+    found = []
+
+    def _emit_sub(sg: list[tuple], merged_all: list[tuple]) -> None:
+        # 밴드(선 사이)마다 x 간격으로 셀을 가르고, 셀이 가장 많은 밴드를
+        # 열 기준으로 삼는다. 전역 x0 군집을 쓰면 줄바꿈 들여쓰기 때문에
+        # 같은 열이 여러 열로 쪼개지므로 금지.
+        if len(sg) < _MIN_RULES:
+            return
+        rx0 = sorted(s[0] for s in sg)[len(sg) // 2]
+        rx1 = sorted(s[2] for s in sg)[len(sg) // 2]
+        top, bottom = sg[0][1], sg[-1][1]
+        # 조각 병합된 줄 중 이 구간 안에 든 것만 (제목 줄은 자동 제외)
+        inside = [ln for ln in merged_all
+                  if top < (ln[1] + ln[3]) / 2 < bottom]
+        if len(inside) < 4:
+            return
+        ref: list[list[tuple]] = []
+        for i in range(len(sg) - 1):
+            y0, y1 = sg[i][1], sg[i + 1][1]
+            bl = sorted([ln for ln in inside
+                         if y0 <= (ln[1] + ln[3]) / 2 <= y1], key=lambda l: l[0])
+            cells: list[list[tuple]] = []
+            for ln in bl:
+                if cells and ln[0] - cells[-1][-1][2] <= _CELL_GAP:
+                    cells[-1].append(ln)
+                else:
+                    cells.append([ln])
+            if len(cells) > len(ref):
+                ref = cells
+        if len(ref) < _MIN_COLS:
+            return
+        edges = [rx0]
+        for a, b in zip(ref, ref[1:]):
+            ax1 = max(l[2] for l in a)
+            bx0 = min(l[0] for l in b)
+            edges.append((ax1 + bx0) / 2)
+        edges.append(rx1)
+        rows = []
+        for i in range(len(sg) - 1):
+            y0, y1 = sg[i][1], sg[i + 1][1]
+            rows.append(SimpleNamespace(cells=[[edges[j], y0, edges[j + 1], y1]
+                                               for j in range(len(ref))]))
+        found.append(SimpleNamespace(bbox=[rx0, top, rx1, bottom], rows=rows))
+
+    for g in groups:
+        if len(g) < _MIN_RULES:
+            continue
+        rx0 = sorted(s[0] for s in g)[len(g) // 2]
+        rx1 = sorted(s[2] for s in g)[len(g) // 2]
+        top, bottom = g[0][1], g[-1][1]
+        cand = [ln for ln in lines
+                if top < (ln[1] + ln[3]) / 2 < bottom and rx0 - 5 <= ln[0] <= rx1 + 5]
+        if len(cand) < 4:
+            continue
+        # 같은 시각 줄 조각(rawdict 분리)을 먼저 합친다 — 안 그러면 조각 시작점마다
+        # 가짜 열이 생긴다. y0·y1이 거의 같은(같은 줄) + x가 붙어 있을 때만 합친다.
+        # y겹침만 보면 행간이 좁을 때 다음 행·옆 열까지 끌어안으므로 금지.
+        # y0 소수점 정렬(y0가 0.01씩 어긋난 조각이 x0 순서를 뒤집어 병합 상대를
+        # 잃어버리므로)은 반올림해서 안정화한다.
+        merged: list[tuple] = []
+        for ln in sorted(cand, key=lambda l: (round(l[1], 1), l[0])):
+            if (merged and abs(ln[1] - merged[-1][1]) <= 3.0
+                    and abs(ln[3] - merged[-1][3]) <= 5.0
+                    and -2.0 <= ln[0] - merged[-1][2] <= _FRAG_GAP):
+                m = merged[-1]
+                merged[-1] = (m[0], min(m[1], ln[1]), max(m[2], ln[2]), max(m[3], ln[3]),
+                              m[4] + ln[4], max(m[5], ln[5]))
+            else:
+                merged.append(ln)
+        # 밴드 하나를 혼자 가로지르는 긴 줄(다음 소제목 등)이면 거기서 표를 가른다.
+        # 제목 줄은 어느 쪽 표에도 안 들어가고 본문 블록으로 남는다.
+        by_band: dict[int, list[tuple]] = {}
+        for ln in merged:
+            cy = (ln[1] + ln[3]) / 2
+            i = next((i for i in range(len(g) - 1) if g[i][1] <= cy <= g[i + 1][1]), None)
+            if i is not None:
+                by_band.setdefault(i, []).append(ln)
+        sizes = sorted(l[5] for l in merged if l[5] > 0)
+        body = sizes[len(sizes) // 2] if sizes else 0
+        cuts = sorted(i for i, ls in by_band.items()
+                      if len(ls) == 1 and 0 < i < len(g) - 2
+                      and (ls[0][2] - ls[0][0] > 0.7 * (rx1 - rx0)
+                           or is_title_line(ls[0][4], ls[0][5], body)))
+        subs, start = [], 0
+        for c in cuts:
+            subs.append(g[start:c + 1])
+            start = c + 1
+        subs.append(g[start:])
+        for sg in subs:
+            _emit_sub(sg, merged)
+    return found
+
+
+def _overlaps(a: list[float], b: list[float]) -> bool:
+    """두 bbox 가 서로 30% 이상 겹치면 True (표 중복 등록 방지)."""
+    ix0, iy0 = max(a[0], b[0]), max(a[1], b[1])
+    ix1, iy1 = min(a[2], b[2]), min(a[3], b[3])
+    if ix1 <= ix0 or iy1 <= iy0:
+        return False
+    inter = (ix1 - ix0) * (iy1 - iy0)
+    area = min((a[2] - a[0]) * (a[3] - a[1]), (b[2] - b[0]) * (b[3] - b[1]))
+    return area > 0 and inter / area > 0.3
+
+
 def _run_table_worker(argv: list[str], pdf_bytes: bytes, timeout_s: float) -> list:
     """표 탐색 자식 프로세스 실행 → [{bbox, rows}]. 죽으면(세그폴트 포함) []."""
     try:
@@ -182,15 +339,42 @@ def text_blocks(page: pymupdf.Page, regions: list[pymupdf.Rect] | None = None) -
     regions 는 내용 빈 image 블록으로 세로 위치에 끼워 넣는다."""
     lines = [ln for b in page_lines(page) for ln in b]
     tables = _safe_find_tables(page)
+    tables += _infer_ruled_tables(page, lines)       # 가로선만 있는 표 (find_tables 포기·세그폴트 대비)
     md_tables = []                                             # (bbox, 마크다운) — 표로 바꾼 칸의 줄은 본문에서 뺀다
     for t in tables:
         md = _table_markdown(t, lines)
         if md:
             md_tables.append((t.bbox, md))
+    # 겹치는 표 후보 중재. (1) 둘 이상의 서로 겹치지 않는 표들과 겹치는 후보는
+    # 합병 산물로 보고 버린다 (제목 행을 삼킨 벡터 탐색 부분표 vs 분리된 추론표).
+    # (2) 나머지는 내용이 긴 쪽만 살린다. 동점이면 먼저 나온 쪽 유지.
+    dropped_idx: set[int] = set()
+    bboxes = [bb for bb, _ in md_tables]
+    for i, (bb, _) in enumerate(md_tables):
+        others = [ebb for j, ebb in enumerate(bboxes) if j != i and _overlaps(bb, ebb)]
+        if any(not _overlaps(a, b) for k, a in enumerate(others) for b in others[k + 1:]):
+            dropped_idx.add(i)
+    md_tables = [(bb, md) for i, (bb, md) in enumerate(md_tables) if i not in dropped_idx]
+    dropped = [bboxes[i] for i in dropped_idx]
+    kept = []
+    for bb, md in md_tables:
+        for i, (ebb, emd) in enumerate(kept):
+            if _overlaps(bb, ebb):
+                if len(md) > len(emd):
+                    dropped.append(ebb)
+                    kept[i] = (bb, md)
+                else:
+                    dropped.append(bb)
+                break
+        else:
+            kept.append((bb, md))
+    md_tables = kept
     inside = lambda ln, bb: bb[0] <= (ln[0] + ln[2]) / 2 <= bb[2] and bb[1] <= (ln[1] + ln[3]) / 2 <= bb[3]
     rest = [ln for ln in lines if not any(inside(ln, bb) for bb, _ in md_tables)]
     blocks = blocks_from_lines(rest, page.rect.width, page.rect.height,
-                               [t.bbox for t in tables if all(t.bbox != bb for bb, _ in md_tables)]) or []
+                               [t.bbox for t in tables
+                                if all(t.bbox != bb for bb, _ in md_tables)
+                                and not any(_overlaps(t.bbox, d) for d in dropped)]) or []
     for bb, md in md_tables:
         box = norm_box(page, bb)
         at = next((i for i, b in enumerate(blocks) if b["bbox"] and b["bbox"][1] > box[1]), len(blocks))

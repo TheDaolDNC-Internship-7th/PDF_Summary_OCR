@@ -179,6 +179,48 @@ def test_parse_blocks_handles_level_tags_and_tables():
     assert extract.parse_ocr_blocks("레이아웃 표시 없는 범용 모델 출력") is None
 
 
+def test_merge_nested_blocks_folds_substrings():
+    """바깥이 안쪽 글을 품으면 박스 하나로 — 둥지 박스 정리."""
+    blocks = [
+        {"type": "text", "text": "앞글", "bbox": None},
+        {"type": "chart", "text": "결혼 계획 6,895천명", "bbox": [50, 50, 500, 500]},
+        {"type": "text", "text": "6,895천명", "bbox": [100, 100, 300, 200]},
+        {"type": "text", "text": "옆 동네", "bbox": [600, 600, 900, 900]},
+    ]
+    out = extract.merge_overlapping_blocks(blocks)
+    assert [(b.get("type"), b.get("text")) for b in out] == [
+        ("text", "앞글"),
+        ("chart", "결혼 계획 6,895천명"),
+        ("text", "옆 동네"),
+    ]
+
+
+def test_merge_keeps_table_and_empty_figure():
+    """표는 흡수하지 않고, 빈 그림 바깥(그림 읽기 신호)도 둔다."""
+    blocks = [
+        {"type": "chart", "text": "차트 전체", "bbox": [0, 0, 1000, 1000]},
+        {"type": "table", "text": "| a |\n|---|\n| 1 |", "bbox": [100, 100, 500, 500]},
+        {"type": "image", "text": "", "bbox": [0, 0, 1000, 1000]},
+        {"type": "text", "text": "차트 전체", "bbox": [100, 100, 200, 200]},
+    ]
+    out = extract.merge_overlapping_blocks(blocks)
+    types = [b["type"] for b in out]
+    assert "table" in types and sum(1 for b in out if b["type"] == "image") == 1
+    assert len(out) == 3  # 차트 속 빈 글 조각만 흡수
+
+
+def test_merge_partial_overlap_unions():
+    """절반 이상 겹치면 합집합 하나로 (표 제외)."""
+    blocks = [
+        {"type": "text", "text": "왼쪽 내용", "bbox": [0, 0, 600, 100]},
+        {"type": "text", "text": "오른쪽 내용", "bbox": [100, 0, 800, 100]},
+    ]
+    out = extract.merge_overlapping_blocks(blocks)
+    assert len(out) == 1
+    assert out[0]["bbox"] == [0, 0, 800, 100]
+    assert "왼쪽 내용" in out[0]["text"] and "오른쪽 내용" in out[0]["text"]
+
+
 def test_clean_figure_text_strips_markdown():
     table = "| 연령 | 값 |\n|---|---|\n| 19~29세 | 0.50명 |\n\\*평균 출생아수"
     assert extract.clean_figure_text(table) == "| 연령 | 값 |\n|---|---|\n| 19~29세 | 0.50명 |\n*평균 출생아수"   # 표는 화면이 그림
@@ -351,3 +393,73 @@ def test_safe_find_tables_skips_pages_without_lines(monkeypatch):
     doc.new_page().insert_text((72, 72), "plain text no lines")
     monkeypatch.setattr("subprocess.run", lambda *a, **k: (_ for _ in ()).throw(AssertionError("must not spawn")))
     assert pdf_layout._safe_find_tables(doc[0]) == []
+
+
+def _ruled_page(n_rows=3, vlines=True):
+    """합성 표 쪽: 3열 × (헤더+n행), 가로선 (+세로선 옵션)."""
+    doc = pymupdf.open()
+    page = doc.new_page(width=595, height=842)
+    cols = [50, 200, 380, 545]
+    rows = [100 + i * 60 for i in range(n_rows + 2)]
+    for j, x in enumerate(cols[:-1]):
+        page.insert_textbox(pymupdf.Rect(x + 3, 100, cols[j + 1] - 3, 130), f"H{j}", fontsize=10)
+    for i, y in enumerate(rows[1:-1]):
+        for j, x in enumerate(cols[:-1]):
+            page.insert_textbox(pymupdf.Rect(x + 3, y + 3, cols[j + 1] - 3, rows[i + 2] - 3),
+                                f"R{i}C{j}", fontsize=10)
+    for y in rows:
+        page.draw_line(pymupdf.Point(cols[0], y), pymupdf.Point(cols[-1], y))
+    if vlines:
+        for x in cols:
+            page.draw_line(pymupdf.Point(x, rows[0]), pymupdf.Point(x, rows[-1]))
+    return page
+
+
+def test_horizontal_only_table_becomes_single_markdown(monkeypatch):
+    """세로선 없는 표(가로선만)도 마크다운 표 한 덩이로 — find_tables 세그폴트 상황 재현."""
+    page = _ruled_page(vlines=False)
+    monkeypatch.setattr(pdf_layout, "_safe_find_tables", lambda page: [])
+    blocks = pdf_layout.text_blocks(page) or []
+    tables = [b for b in blocks if b["type"] == "table"]
+    assert len(tables) == 1
+    rows = tables[0]["text"].strip().splitlines()
+    assert len(rows) == 5 and rows[1].startswith("|---")   # 헤더+구분+3행
+    assert rows[0].count("|") == 4                         # 3열(앞뒤+구분 2)
+
+
+def test_full_grid_table_not_duplicated():
+    """격자 완성 표는 find_tables 결과만 쓰고 추론분이 중복 등록되지 않는다."""
+    page = _ruled_page(vlines=True)
+    blocks = pdf_layout.text_blocks(page) or []
+    assert sum(1 for b in blocks if b["type"] == "table") == 1
+
+
+def test_no_rules_no_inferred_table():
+    """선 없는 일반 본문에서는 표를 추론하지 않는다."""
+    doc = pymupdf.open()
+    page = doc.new_page(width=595, height=842)
+    page.insert_textbox(pymupdf.Rect(50, 100, 545, 300), "Lonely paragraph one. " * 10, fontsize=11)
+    page.insert_textbox(pymupdf.Rect(50, 320, 545, 500), "Lonely paragraph two. " * 10, fontsize=11)
+    blocks = pdf_layout.text_blocks(page) or []
+    assert all(b["type"] != "table" for b in blocks)
+
+
+def test_numbered_title_band_splits_tables():
+    """선 사이 한 줄 번호 제목(1.3 …)이 있으면 거기서 표를 가른다."""
+    doc = pymupdf.open()
+    page = doc.new_page(width=595, height=842)
+    cols = [50, 200, 545]
+    rows = [100, 140, 180, 220, 260, 300, 340]
+    for i, y in enumerate(rows[1:-1]):
+        if i == 2:
+            continue                                         # 제목 밴드(220~260)는 비워둠
+        for j, x in enumerate(cols[:-1]):
+            page.insert_textbox(pymupdf.Rect(x + 3, y + 3, cols[j + 1] - 3, rows[i + 2] - 3),
+                                f"R{i}C{j}", fontsize=10)
+    page.insert_textbox(pymupdf.Rect(53, 223, 300, 250), "1.3 Next", fontsize=11)
+    for y in rows:
+        page.draw_line(pymupdf.Point(cols[0], y), pymupdf.Point(cols[-1], y))
+    blocks = pdf_layout.text_blocks(page) or []
+    tables = [b for b in blocks if b["type"] == "table"]
+    assert len(tables) == 2                                # 제목 밴드 위·아래로 분리
+    assert any("1.3 Next" in (b.get("text") or "") for b in blocks if b["type"] != "table")
