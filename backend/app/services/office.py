@@ -63,7 +63,7 @@ def find_bin(cfg: dict) -> str:
     found = find_soffice() or shutil.which("soffice") or shutil.which("soffice.bin")
     if found:
         return found
-    raise ExtractFailed(f"Office 변환기(LibreOffice)를 찾을 수 없음 (확인: {', '.join(cands) or '(없음)'}, PATH). "
+    raise ExtractFailed(f"Office 변환기(LibreOffice)를 찾을 수 없음 (확인: {', '.join(cands) or '(설정 없음)'}, PATH, 기본 설치 위치). "
                         "서버 시작 시 자동 설치되거나 수동 설치 필요")
 
 

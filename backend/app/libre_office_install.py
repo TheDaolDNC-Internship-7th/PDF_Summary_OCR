@@ -25,8 +25,29 @@ INSTALL_TIMEOUT_S = 1200          # LibreOffice는 수백 MB — 넉넉히
 MAC_APP_BIN = "/Applications/LibreOffice.app/Contents/MacOS/soffice"
 
 
+def _windows_candidates() -> list[Path]:
+    """Windows 기본 설치 위치의 soffice.exe 후보 (Program Files · Program Files (x86)). Windows 가 아니면 빈 목록.
+
+    Windows용 LibreOffice 설치 프로그램은 PATH 에 등록하지 않으므로 기본 위치를 직접 확인해야 한다.
+    """
+    if platform.system() != "Windows":
+        return []
+    roots = [os.environ.get("ProgramFiles"), os.environ.get("ProgramFiles(x86)"),
+             r"C:\Program Files", r"C:\Program Files (x86)"]
+    out: list[Path] = []
+    for root in roots:
+        if root:
+            p = Path(root) / "LibreOffice" / "program" / "soffice.exe"
+            if p not in out:
+                out.append(p)
+    return out
+
+
 def find_soffice() -> str | None:
-    """soffice 실행 파일 경로. 없으면 None."""
+    """soffice 실행 파일 경로. 없으면 None.
+
+    순서: 환경변수(LIBREOFFICE_BIN·SOFFICE_BIN) → PATH → macOS 앱 → Windows 기본 설치 위치.
+    """
     env = os.environ.get("LIBREOFFICE_BIN") or os.environ.get("SOFFICE_BIN")
     if env and Path(env).exists():
         return env
@@ -36,6 +57,9 @@ def find_soffice() -> str | None:
             return p
     if Path(MAC_APP_BIN).exists():
         return MAC_APP_BIN
+    for p in _windows_candidates():
+        if p.is_file():
+            return str(p)
     return None
 
 

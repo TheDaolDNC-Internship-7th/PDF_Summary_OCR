@@ -16,7 +16,28 @@ def test_find_soffice_none_when_missing(monkeypatch):
     monkeypatch.delenv("SOFFICE_BIN", raising=False)
     monkeypatch.setattr("shutil.which", lambda *a, **k: None)
     monkeypatch.setattr("app.libre_office_install.MAC_APP_BIN", "/nonexistent/soffice")
+    monkeypatch.setattr(loi, "_windows_candidates", lambda: [])
     assert loi.find_soffice() is None
+
+
+def test_find_soffice_windows_default_location(monkeypatch, tmp_path):
+    """PATH 에 없어도 Windows 기본 설치 위치(Program Files\\LibreOffice\\program)에 있으면 찾는다."""
+    exe = tmp_path / "LibreOffice" / "program" / "soffice.exe"
+    exe.parent.mkdir(parents=True)
+    exe.write_text("x")
+    monkeypatch.delenv("LIBREOFFICE_BIN", raising=False)
+    monkeypatch.delenv("SOFFICE_BIN", raising=False)
+    monkeypatch.setattr("shutil.which", lambda *a, **k: None)
+    monkeypatch.setattr("app.libre_office_install.MAC_APP_BIN", "/nonexistent/soffice")
+    monkeypatch.setattr("platform.system", lambda: "Windows")
+    monkeypatch.setenv("ProgramFiles", str(tmp_path / "missing"))
+    monkeypatch.setenv("ProgramFiles(x86)", str(tmp_path))
+    assert loi.find_soffice() == str(exe)
+
+
+def test_windows_candidates_empty_on_other_os(monkeypatch):
+    monkeypatch.setattr("platform.system", lambda: "Linux")
+    assert loi._windows_candidates() == []
 
 
 def test_install_macos_uses_brew_cask(monkeypatch):
