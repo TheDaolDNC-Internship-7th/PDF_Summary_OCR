@@ -181,7 +181,97 @@ def parse_ocr_blocks(raw: str) -> list[dict] | None:
         content = _block_content(raw[e:end])
         if content or box is not None:
             blocks.append({"type": typ or "text", "text": content, "bbox": box})
-    return blocks or None
+    return merge_overlapping_blocks(blocks) or None
+
+
+def _box_area(bb) -> float:
+    try:
+        return max(0.0, bb[2] - bb[0]) * max(0.0, bb[3] - bb[1])
+    except (TypeError, IndexError):
+        return 0.0
+
+
+def _inside_frac(inner, outer) -> float:
+    """inner 면적 중 outer 안에 든 비율 (0~1). 좌표 하나라도 깨졌으면 0."""
+    try:
+        ix0, iy0 = max(inner[0], outer[0]), max(inner[1], outer[1])
+        ix1, iy1 = min(inner[2], outer[2]), min(inner[3], outer[3])
+    except (TypeError, IndexError):
+        return 0.0
+    base = _box_area(inner)
+    if base <= 0 or ix1 <= ix0 or iy1 <= iy0:
+        return 0.0
+    return (ix1 - ix0) * (iy1 - iy0) / base
+
+
+def _iou(a, b) -> float:
+    """두 박스의 IoU (0~1)."""
+    try:
+        ix0, iy0 = max(a[0], b[0]), max(a[1], b[1])
+        ix1, iy1 = min(a[2], b[2]), min(a[3], b[3])
+    except (TypeError, IndexError):
+        return 0.0
+    inter = max(0.0, ix1 - ix0) * max(0.0, iy1 - iy0)
+    union = _box_area(a) + _box_area(b) - inter
+    return inter / union if union > 0 else 0.0
+
+
+_FIGURE_TYPES = frozenset({"image", "figure", "chart", "picture"})
+
+
+def merge_overlapping_blocks(blocks: list[dict]) -> list[dict]:
+    """겹치는 박스를 합친다 (OCR 모델이 뱉은 둥지 박스 정리용).
+    - 포함(95% 이상): 안쪽 글이 바깥 글의 부분문자열이면 안쪽을 버린다.
+      빈 안쪽은 내용이 있는 바깥에 흡수. 표 블록은 건드리지 않는다(마크다운 보존).
+      빈 그림 바깥 + 글 안쪽은 둘 다 둔다(그림 읽기 신호 + 내용).
+    - 절반 이상 겹침(IoU 0.6, 표 제외): 합집합 박스 하나로 합친다.
+    bbox 없는 블록은 순서대로 둔다."""
+    if not blocks:
+        return blocks
+    out: list[dict] = []
+    for b in blocks:
+        bb = b.get("bbox")
+        if not bb or _box_area(bb) <= 0:
+            out.append(b)
+            continue
+        placed = False
+        for o in out:
+            ob = o.get("bbox")
+            if not ob or _box_area(ob) <= 0:
+                continue
+            o_text, b_text = _norm(o.get("text")), _norm(b.get("text"))
+            if _inside_frac(bb, ob) >= 0.95 and o.get("type") != "table" and b.get("type") != "table":
+                if b_text and o_text and b_text in o_text:
+                    placed = True                       # 바깥이 이미 품음
+                    break
+                if not b_text and b.get("type") not in _FIGURE_TYPES and o_text:
+                    placed = True                       # 빈 글 조각은 흡수 (빈 그림은 신호라 둠)
+                    break
+                if not o_text and o.get("type") not in ("image", "figure", "chart", "picture"):
+                    o.update(text=b.get("text"), bbox=bb)   # 빈 텍스트 껍데기는 내용으로 교체
+                    placed = True
+                    break
+                continue                                # 빈 그림 바깥·표는 따로 둠
+            if (_inside_frac(ob, bb) >= 0.95 and o.get("type") != "table" and b.get("type") != "table"
+                    and o.get("type") not in _FIGURE_TYPES):
+                if not o_text or (b_text and o_text in b_text):
+                    o.update(text=b.get("text"), bbox=bb, type=b.get("type") or o.get("type"))
+                    placed = True                       # 안쪽이 더 알차면 교체
+                    break
+                continue
+            if _iou(bb, ob) >= 0.6 and o.get("type") != "table" and b.get("type") != "table":
+                ux0, uy0 = min(bb[0], ob[0]), min(bb[1], ob[1])
+                ux1, uy1 = max(bb[2], ob[2]), max(bb[3], ob[3])
+                if o_text and b_text and b_text not in o_text and o_text not in b_text:
+                    o["text"] = (o.get("text") or "") + "\n" + (b.get("text") or "")
+                elif b_text and len(b_text) > len(o_text):
+                    o["text"] = b.get("text")
+                o["bbox"] = [ux0, uy0, ux1, uy1]
+                placed = True                           # 합집합 하나로
+                break
+        if not placed:
+            out.append(b)
+    return out
 
 
 def format_blocks_text(blocks: list[dict]) -> str:
@@ -230,7 +320,7 @@ def read_figure(raw: str, rect: list[float], page_blocks: list[dict]) -> list[di
         if n and n not in seen:
             seen.add(n)
             out.append({**k, "rescued": True})
-    return out
+    return merge_overlapping_blocks(out)
 
 
 def uncovered_ink(img: Image.Image, boxes: list) -> float:
