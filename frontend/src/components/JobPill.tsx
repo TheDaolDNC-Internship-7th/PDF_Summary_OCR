@@ -4,13 +4,15 @@ import type { JobInfo } from '../api/types'
 import { jobBadge, stageDetail, waitList } from '../lib/jobs'
 
 interface Props {
-  jobs: JobInfo[]        // 진행중(업로드·추출·대기·실행) 우선, 생성순
+  jobs: JobInfo[]        // 진행중 + 읽지 않은 실패 (드롭다운 표시용, 잘린 목록일 수 있음)
   totalActive: number
   connected: boolean
   onOpen: (job: JobInfo | null) => void
+  orderJobs?: JobInfo[]  // 대기 순번 계산용 전체 목록 (jobs 가 잘렸으면 순번이 어긋나므로)
+  onDismiss?: (job: JobInfo) => void   // 실패 항목 X (읽음 표시 → 알약에서 빠짐)
 }
 
-export function JobPill({ jobs, totalActive, connected, onOpen }: Props) {
+export function JobPill({ jobs, totalActive, connected, onOpen, orderJobs, onDismiss }: Props) {
   const [open, setOpen] = useState(false)
   const box = useRef<HTMLDivElement>(null)
 
@@ -31,9 +33,13 @@ export function JobPill({ jobs, totalActive, connected, onOpen }: Props) {
   if (jobs.length === 0) return null
   const running = jobs.find((j) => j.status === 'running')
   const first = running ?? jobs[0]
-  const waiting = waitList(jobs).filter((j) => j.job_id !== first.job_id)
-  const waitingIdx = new Map(waitList(jobs).map((j, i) => [j.job_id, i]))
-  const label = `${stageDetail(first)} · ${first.file_name}`
+  const order = orderJobs ?? jobs
+  const waiting = waitList(order).filter((j) => j.job_id !== first.job_id)
+  const waitingIdx = new Map(waitList(order).map((j, i) => [j.job_id, i]))
+  // 실패만 남았으면 알약에 빨간 점 + 실패 표시 (X 누르기 전까지 유지)
+  const label = first.status === 'failed'
+    ? `실패 · ${first.file_name}`
+    : `${stageDetail(first)} · ${first.file_name}`
 
   return (
     <div className="job-pill-slot" ref={box}>
@@ -54,11 +60,18 @@ export function JobPill({ jobs, totalActive, connected, onOpen }: Props) {
             {jobs.map((j, i) => (
               <button key={j.job_id} type="button" className="job-drop-item" role="menuitem"
                 style={{ animationDelay: `${Math.min(i, 8) * 25}ms` }}
-                title="클릭하면 해당 작업 화면으로 이동"
+                title={j.status === 'failed' ? (j.error?.message ?? '실패 — 클릭하면 오류 다시 보기') : '클릭하면 해당 작업 화면으로 이동'}
                 onClick={() => { setOpen(false); onOpen(j) }}>
                 <span className={`queue-status ${j.status}`}>{jobBadge(j, waitingIdx.get(j.job_id) ?? -1)}</span>
                 <span className="queue-name">{j.file_name}</span>
                 <span className="muted small">{j.mode === 'sections' ? '구간별' : '기본'}</span>
+                {j.status === 'failed' && onDismiss && (
+                  <span className="queue-x" role="button" tabIndex={0} title="알림 지우기 (읽음 표시)"
+                    onClick={(e) => { e.stopPropagation(); onDismiss(j) }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); onDismiss(j) }
+                    }}>×</span>
+                )}
               </button>
             ))}
           </div>

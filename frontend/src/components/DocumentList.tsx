@@ -7,6 +7,7 @@ import { shortTime } from '../lib/format'
 import { isPillJob, jobBadge, waitList } from '../lib/jobs'
 import { listRowKey, type ListRow } from '../lib/list'
 import type { SearchMode } from '../lib/seg'
+import { allRowKeys, isAllSelected, pickRows } from '../lib/selection'
 
 interface Props {
   rows: ListRow[] | null
@@ -27,6 +28,13 @@ interface Props {
   onOpen: (id: number, name: string, mode?: SummaryMode | null) => void
   onOpenJob?: (job: JobInfo) => void
   onPage: (p: number) => void
+  selectable: boolean                          // 선택 삭제 제공 (키워드 모드만)
+  selected: Set<string>                        // listRowKey 집합
+  onToggle: (key: string) => void
+  onToggleAll: (keys: string[]) => void
+  onClear: () => void
+  bulkDeleting: boolean
+  onRemoveSelected: (rows: ListRow[]) => void
 }
 
 /** 작업 생성 시각(초) → 'MM-DD HH:MM' (목록의 업로드 시각과 같은 모양) */
@@ -44,7 +52,11 @@ type DisplayItem =
   | { kind: 'job'; job: JobInfo; time: number }
   | { kind: 'row'; row: ListRow; time: number }
 
-export function DocumentList({ rows, mode, page, pages, total, loading, error, note, deletingKey, jobsByDoc, activeJobs, onRemove, reindexingId, onReindex, onOpen, onOpenJob, onPage }: Props) {
+export function DocumentList({ rows, mode, page, pages, total, loading, error, note, deletingKey, jobsByDoc, activeJobs, onRemove, reindexingId, onReindex, onOpen, onOpenJob, onPage,
+  selectable, selected, onToggle, onToggleAll, onClear, bulkDeleting, onRemoveSelected }: Props) {
+  const allKeys = selectable ? allRowKeys(rows) : []
+  const allChecked = isAllSelected(rows, selected)
+  const someChecked = selectable && allKeys.some((k) => selected.has(k)) && !allChecked
   // 아직 문서 행이 없는 진행중 작업 (미연결 업로드 + 목록 새로고침 전). 서버와 같은
   // 최근 활동순으로 섞어서 보여준다 (별도 박스 없이 표시만 붙임)
   const rowIds = new Set((rows ?? []).map((r) => r.document_id))
@@ -105,9 +117,27 @@ export function DocumentList({ rows, mode, page, pages, total, loading, error, n
       )}
       <section className="card list-card">
 
+      {selectable && selected.size > 0 && (
+        <div className="bulk-bar" role="toolbar" aria-label="선택한 문서 삭제">
+          <span className="muted"><strong>{selected.size}건</strong> 선택됨</span>
+          <button type="button" className="btn sm danger" disabled={bulkDeleting}
+            onClick={() => onRemoveSelected(pickRows(rows, selected))}>
+            {bulkDeleting ? '삭제 중…' : '선택 삭제'}
+          </button>
+          <button type="button" className="btn sm" disabled={bulkDeleting} onClick={onClear}>선택 해제</button>
+        </div>
+      )}
       <table className="doc-table">
         <thead>
           <tr>
+            {selectable && (
+              <th className="check-col">
+                <input type="checkbox" aria-label="이 페이지 전체 선택"
+                  checked={allChecked} disabled={bulkDeleting || loading}
+                  ref={(el) => { if (el) el.indeterminate = someChecked }}
+                  onChange={() => onToggleAll(allKeys)} />
+              </th>
+            )}
             <th>문서명</th><th>요약 방식</th>
             <th title="같은 파일을 여러 번 올리면 업로드마다 따로 저장됩니다 — 업로드 시각으로 구분">업로드</th>
             <th>요약</th>
@@ -123,6 +153,7 @@ export function DocumentList({ rows, mode, page, pages, total, loading, error, n
               <tr key={`job-${j.job_id}`} className="active-job"
                 onClick={() => onOpenJob?.(j)}
                 title="지금 작업중인 파일입니다. 클릭하면 따라갑니다">
+                {selectable && <td className="check-col" />}
                 <td className="name">
                   <span className="name-row">
                     <span className={`job-dot ${j.status}`} aria-hidden="true" />
@@ -148,10 +179,18 @@ export function DocumentList({ rows, mode, page, pages, total, loading, error, n
             // 작업중 행이 사이에 끼면 묶음을 끊는다 (헷갈리지 않게)
             const prev = items[index - 1]
             const sameUpload = mode === 'keyword' && prev?.kind === 'row' && prev.row.document_id === r.document_id
+            const key = listRowKey(r)
             return (
-            <tr key={listRowKey(r)} className={sameUpload ? 'same-upload' : undefined}
+            <tr key={key} className={sameUpload ? 'same-upload' : undefined}
               onClick={() => onOpen(r.document_id, r.file_name, r.mode)}
               title="클릭하면 저장된 요약 결과를 엽니다">
+              {selectable && (
+                <td className="check-col" onClick={(e) => e.stopPropagation()}>
+                  <input type="checkbox" aria-label={`${r.file_name} 선택`}
+                    checked={selected.has(key)} disabled={bulkDeleting || deletingKey !== null}
+                    onChange={() => onToggle(key)} />
+                </td>
+              )}
               <td className="name">
                 <span className="name-row">
                   {sameUpload

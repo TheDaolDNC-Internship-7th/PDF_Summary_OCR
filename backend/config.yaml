@@ -18,6 +18,12 @@ storage:
   data_dir: data             # 업로드 원본 저장 위치 (data/uploads/). DB 는 PostgreSQL
   log_dir: logs              # 파일 로그 (NFR-08)
 
+jobs:
+  timeout_s: 2400            # 작업 하나당 타임아웃 하나 (초, 40분). 차례를 받아 실행을 시작한 시각부터 잰다.
+  # 대기 중엔 기한이 닳지 않는다 — 오래 기다린 작업이 시작하자마자 잘리는 걸 막는다.
+  # 프론트 타이머가 아니라 서버가 기한의 주인이다: 넘기면 서버가 스스로 중단하고 실패(TIMEOUT)로 닫는다.
+  # 프론트는 /api/config 의 job_timeout_s 로 같은 값을 따라간다 (여유 60초 + UI 테스트 오버라이드).
+
 upload:
   max_mb: 20                 # FR-01 최대 크기
   allowed_exts: [".pdf", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".hwp", ".hwpx",

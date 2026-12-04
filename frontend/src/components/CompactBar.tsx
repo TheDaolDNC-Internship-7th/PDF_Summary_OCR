@@ -46,7 +46,7 @@ export function CompactBar(p: Props) {
         ) : (
           <span className="compact-file muted small">{p.loading ? '문서 불러오는 중…' : '파일을 먼저 선택하세요'}</span>
         )}
-        <SegToggle options={SUMMARY_MODE_OPTIONS} value={p.summaryMode} disabled={p.busy} onChange={(v) => p.onSummaryMode(v as SummaryMode)} />
+        <SegToggle options={SUMMARY_MODE_OPTIONS} value={p.summaryMode} onChange={(v) => p.onSummaryMode(v as SummaryMode)} />
         <button
           type="button"
           className="btn primary compact-start"

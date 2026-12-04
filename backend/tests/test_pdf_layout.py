@@ -154,8 +154,7 @@ def test_upload_image_ocr_option(make_client):
     import sys
     upload = sys.modules["conftest"].upload
     with make_client() as c:
-        off = c.post("/api/documents", files={"file": ("끔.pdf", _chart_pdf(), "application/pdf")},
-                     data={"image_ocr": "false"}).json()
+        off = upload(c, _chart_pdf(), "끔.pdf", image_ocr="false").json()
         assert off["ocr_used"] is False and c.get("/api/config").json()["image_ocr_default"] is True
         on = upload(c, _chart_pdf(), "기본.pdf").json()
         assert on["ocr_used"] is True and on["ocr_pages"] == [1]

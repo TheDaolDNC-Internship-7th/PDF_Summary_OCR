@@ -16,8 +16,11 @@ CREATE TABLE IF NOT EXISTS documents (
     ocr_used    BOOLEAN      NOT NULL DEFAULT FALSE,
     ocr_model   VARCHAR(100),
     extract_s   NUMERIC(8,2),
+    content_hash VARCHAR(64),                                     -- 업로드 바이트 SHA-256 (동일 내용 중복 등록 판정용 ID)
     created_at  TIMESTAMPTZ  NOT NULL DEFAULT now()
 );
+-- v0.27: 기존 DB 에 content_hash 열 추가 (이미 있으면 무동작). 과거 행은 NULL (이름 판정 시절 저장분)
+ALTER TABLE documents ADD COLUMN IF NOT EXISTS content_hash VARCHAR(64);
 CREATE INDEX IF NOT EXISTS ix_documents_created_at ON documents (created_at DESC);
 
 -- 변경 이력 반영 (이미 만든 DB 용 — CREATE TABLE IF NOT EXISTS 는 기존 테이블을 바꾸지 않는다)

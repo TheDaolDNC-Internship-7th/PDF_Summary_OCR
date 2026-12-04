@@ -15,7 +15,7 @@ import logging
 import re
 import time
 
-from ..errors import AIFailed
+from ..errors import AIFailed, JobCancelled, JobTimeout
 from .ai import AIService
 
 from model_bench.text_blocks import strip_block_markers
@@ -331,6 +331,8 @@ def summarize(pages: list[dict], llm: str, ai: AIService, cfg: dict,
         if on_progress:
             try:
                 on_progress(ev)
+            except (JobCancelled, JobTimeout):                    # 취소·기한초과는 알림 실패가 아니라 중단 신호
+                raise
             except Exception:                                     # 화면 알림 실패가 요약을 멈추지 않게
                 log.debug("progress callback failed", exc_info=True)
     sc = cfg.get("summary", {})

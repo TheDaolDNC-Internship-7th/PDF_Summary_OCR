@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { findActiveJob, isFollowableJob, isPillJob, jobBadge, jobsByDoc, jobsSnapshotDiff, stageVerb, visibleJobs } from './jobs'
+import { findActiveJob, isFollowableJob, isPillJob, jobBadge, jobsByDoc, jobsSnapshotDiff, stageVerb, visibleJobs, waitIndex, waitList } from './jobs'
 import type { JobInfo } from '../api/types'
 
 const j = (over: Partial<JobInfo> = {}): JobInfo => ({
-  job_id: 'a', document_id: 1, file_name: 'r.pdf', mode: 'default', llm: 'local',
+  job_id: 'a', document_id: 1, file_name: 'r.pdf', content_hash: null, mode: 'default', llm: 'local',
   status: 'queued', progress: null, result: null, error: null,
-  created_at: 1, started_at: null, finished_at: null, ...over,
+  created_at: 1, queued_at: null, started_at: null, finished_at: null, ...over,
 })
 
 describe('jobs helpers', () => {
@@ -75,6 +75,7 @@ describe('jobs helpers', () => {
     expect(jobBadge(j({ status: 'running', progress: { stage: 'summarizing', step: 'final', page: 0, pages: 0 } }), 0))
       .toBe('최종 요약 작성중')
     expect(jobBadge(j({ status: 'queued' }), 1)).toBe('대기 2번째')
+    expect(jobBadge(j({ status: 'failed' }), 0)).toBe('실패')
     expect(jobBadge(j({ status: 'running', progress: { stage: 'summarizing', section: 2, sections: 8 } }), 0))
       .toBe('요약중 2/8구간')
     expect(jobBadge(j({ status: 'running', progress: { stage: 'summarizing', part: 1, parts: 3 } }), 0))
@@ -92,5 +93,36 @@ describe('jobs helpers', () => {
   it('활성 우선 정렬', () => {
     const out = visibleJobs([j({ job_id: 'd', status: 'done', finished_at: 5 }), j({ job_id: 'q', status: 'queued' })])
     expect(out[0].job_id).toBe('q')
+  })
+
+  it('대기열은 백엔드 FIFO와 같은 순 (요약은 큐 진입 시각 기준)', () => {
+    // 먼저 올린 파일(X)을 뒤늦게 요약 등록해도, 먼저 큐에 들어간 요약(Y)보다 앞에 서지 않는다
+    const rows = [
+      j({ job_id: 'x', status: 'queued', created_at: 1, queued_at: 10 }),
+      j({ job_id: 'y', status: 'queued', created_at: 5, queued_at: 6 }),
+    ]
+    expect(waitList(rows).map((r) => r.job_id)).toEqual(['y', 'x'])
+    expect(waitIndex(rows, rows[0])).toBe(1)   // x 는 두 번째
+    expect(jobBadge(rows[0], 1)).toBe('대기 2번째')
+  })
+
+  it('대기열은 추출 대기와 요약 대기를 섞어서 따진다', () => {
+    const rows = [
+      j({ job_id: 'e', status: 'waiting', document_id: null, created_at: 2 }),
+      j({ job_id: 'q', status: 'queued', created_at: 3, queued_at: 9 }),
+    ]
+    expect(waitList(rows).map((r) => r.job_id)).toEqual(['e', 'q'])
+  })
+
+  it('맨 앞 대기가 시작하면 뒤 순번이 하나씩 당겨진다', () => {
+    const rows = [
+      j({ job_id: 'a', status: 'queued', created_at: 1, queued_at: 2 }),
+      j({ job_id: 'b', status: 'queued', created_at: 3, queued_at: 4 }),
+      j({ job_id: 'c', status: 'queued', created_at: 5, queued_at: 6 }),
+    ]
+    expect(waitIndex(rows, rows[2])).toBe(2)
+    const after = [{ ...rows[0], status: 'running' as const }, rows[1], rows[2]]
+    expect(waitList(after).map((r) => r.job_id)).toEqual(['b', 'c'])
+    expect(waitIndex(after, rows[2])).toBe(1)   // 2 → 1 로 하나 당겨짐
   })
 })

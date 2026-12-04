@@ -1,13 +1,9 @@
 // 백엔드 API 응답 형식 (요구사항 정의서 IF-01 ~ IF-06, backend/app/schemas.py 와 맞춘다)
 
 
-export interface UploadResponse {            // IF-01
-  document_id: number
+export interface UploadAccepted {            // IF-01 접수 (202): 추출·요약은 워커가 순차 처리
+  job_id: string
   file_name: string
-  page_count: number
-  ocr_used: boolean
-  ocr_pages: number[]
-  extract_s: number
 }
 
 export interface KeyPoint { title: string; description: string }
@@ -79,10 +75,10 @@ export interface JobProgress {
 }
 export interface JobResult { document_id: number; summary: Summary; keywords: Keyword[]; llm: string; llm_model: string; elapsed_s: number }
 export interface JobInfo {
-  job_id: string; document_id: number | null; file_name: string; mode: SummaryMode; llm: string
+  job_id: string; document_id: number | null; file_name: string; content_hash: string | null; mode: SummaryMode; llm: string
   status: JobStatus; progress: JobProgress | null; result: JobResult | null
   error: { code?: string; msg_id?: string | null; message?: string; detail?: string } | null
-  created_at: number; started_at: number | null; finished_at: number | null
+  created_at: number; queued_at: number | null; started_at: number | null; finished_at: number | null
 }
 export interface JobListResponse { items: JobInfo[]; total_active: number }
 export interface ListResponse { items: ListItem[]; total: number; page: number; page_size: number }   // IF-03
@@ -101,6 +97,7 @@ export interface ClientConfig {
   max_upload_mb: number
   allowed_exts: string[]
   ai_timeout_s: number
+  job_timeout_s: number      // 작업 전체 기한 (서버 소유). 대기는 이 값 + 여유로 둔다
   page_size: number
   max_pages?: number
   image_ocr_default?: boolean                        // '그림 속 글자도 읽기' 기본값                                 // 문서당 최대 쪽수 (넘으면 업로드 거절)

@@ -97,14 +97,16 @@ def like_pattern(q: str) -> str:
 
 
 # ---------------------------------------------------------------- documents
-def create_document(file_name, stored_path, file_size, file_type, pages: list[dict], ocr_model, extract_s) -> int:
+def create_document(file_name, stored_path, file_size, file_type, pages: list[dict], ocr_model, extract_s,
+                    content_hash: str | None = None) -> int:
     with _conn() as c:
         doc_id = c.execute(
-            "INSERT INTO documents (file_name, stored_path, file_size, file_type, page_count, ocr_used, ocr_model, extract_s)"
-            " VALUES (%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
+            "INSERT INTO documents (file_name, stored_path, file_size, file_type, page_count, ocr_used, ocr_model, extract_s,"
+            " content_hash)"
+            " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
             (_file_name(file_name), str(stored_path), file_size, file_type, len(pages),
              any(p["source"] == "ocr" or p.get("ocr_regions") for p in pages),   # 그림 영역 OCR 도 OCR 사용
-             _cut(ocr_model, 100), extract_s)).fetchone()["id"]
+             _cut(ocr_model, 100), extract_s, content_hash)).fetchone()["id"]
         with c.cursor() as cur:
             cur.executemany("INSERT INTO pages (document_id, page_no, text, source, blocks) VALUES (%s,%s,%s,%s,%s)",
                             [(doc_id, p["page_no"], p["text"], p["source"],

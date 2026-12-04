@@ -104,9 +104,9 @@ def test_chunked_summary_respects_max_chars():
         def __init__(self):
             self.prompts = []
 
-        def chat(self, llm, system, prompt, schema=None):
+        def chat(self, llm, system, prompt, schema=None, on_text=None):
             self.prompts.append(prompt)
-            return super().chat(llm, system, prompt, schema)
+            return super().chat(llm, system, prompt, schema, on_text)
 
     ai = RecordingAI()
     summarize([_p(1, "가" * 100 + "LIMIT_EXCEEDED"), _p(2, "EXCLUDED_PAGE")],

@@ -7,6 +7,7 @@ DB: 운영 DB 와 분리된 테스트 전용 PostgreSQL (MIG-09). 테스트마�
 from __future__ import annotations
 
 import io
+import json
 import os
 from pathlib import Path
 
@@ -46,8 +47,18 @@ def make_client(tmp_path):
         pytest.skip(DB_PROBLEM)
 
     def _make(ai=None, patch: dict | None = None):
-        cfg = config.with_patch({"storage": {"data_dir": str(tmp_path / "data"), "log_dir": str(tmp_path / "logs")},
-                                 "database": {"url": TEST_DB}, "ai": {"mode": "fake"}, **(patch or {})})
+        # 테스트는 기본적으로 자동 등록(auto_queue)을 끈다 — 업로드가 조용히 끝나야
+        # 각 테스트가 요약·색인을 명시적으로 몰아 결정적으로 검증할 수 있다.
+        # 자동 등록 자체는 test_upload_registers_job_and_auto_queues_summary 가 켜고 검증한다.
+        merged: dict = {"storage": {"data_dir": str(tmp_path / "data"), "log_dir": str(tmp_path / "logs")},
+                        "database": {"url": TEST_DB}, "ai": {"mode": "fake"},
+                        "jobs": {"auto_queue": False}}
+        for k, v in (patch or {}).items():
+            if isinstance(v, dict) and isinstance(merged.get(k), dict):
+                merged[k] = {**merged[k], **v}
+            else:
+                merged[k] = v
+        cfg = config.with_patch(merged)
         return TestClient(create_app(cfg, ai=ai or FakeAI()))
     yield _make
 
@@ -91,5 +102,50 @@ def scanned_pdf() -> bytes:
     return doc.tobytes()
 
 
-def upload(client, data: bytes, name: str):
-    return client.post("/api/documents", files={"file": (name, data, "application/octet-stream")})
+class _UploadResult:
+    """업로드 동기 응답 흉내. 202 접수 뒤 추출 완료까지 기다렸다가 예전 형식으로 돌려준다.
+    (B안: 업로드 즉시 202 반환, 추출·요약은 워커가 순차 처리)"""
+
+    def __init__(self, status_code: int, payload: dict, text: str = ""):
+        self.status_code = status_code
+        self._payload = payload
+        self.text = text or json.dumps(payload, ensure_ascii=False)
+
+    def json(self):
+        return self._payload
+
+
+def _linked_doc(client, job_id: str, timeout: float = 180.0) -> int:
+    """추출 완료(문서 연결)까지 기다렸다가 문서 ID 를 돌려준다. 실패하면 그대로 터뜨린다."""
+    import time as _time
+    t0 = _time.time()
+    while True:
+        j = client.get(f"/api/jobs/{job_id}").json()
+        if j["document_id"] is not None:
+            return j["document_id"]
+        if j["status"] == "failed":
+            raise AssertionError(f"upload job failed: {job_id} {j.get('error')}")
+        assert _time.time() - t0 < timeout, f"upload job {job_id} not linked in {timeout}s"
+        _time.sleep(0.5)
+
+
+def upload(client, data: bytes, name: str, **form_fields):
+    """업로드 후 추출 완료까지 기다렸다가 예전 동기 응답 모양으로 돌려준다.
+    검증 실패(415/413 등)는 그대로 일반 오류 응답이 온다."""
+    r = client.post("/api/documents", files={"file": (name, data, "application/octet-stream")},
+                    data=form_fields or None)
+    if r.status_code != 202:
+        return r
+    job = r.json()
+    doc = client.get(f"/api/documents/{_linked_doc(client, job['job_id'])}").json()
+    return _UploadResult(200, {
+        "document_id": doc["document_id"],
+        "file_name": doc["file_name"],
+        "page_count": doc["page_count"],
+        "ocr_used": doc["ocr_used"],
+        # 예전 응답의 ocr_pages(OCR 쪽 + 그림 속 글자 영역)와 같은 의미. 영역 정보는
+        # 상세에 없으므로 그림 판독(rescued) 블록이 있는 쪽으로 근사한다.
+        "ocr_pages": sorted({p["page_no"] for p in doc["pages"]
+                             if p["source"] == "ocr" or
+                             any(b.get("rescued") for b in (p.get("blocks") or []))}),
+    })

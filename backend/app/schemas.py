@@ -6,13 +6,18 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 
-class UploadResponse(BaseModel):                 # IF-01
+class UploadResponse(BaseModel):                 # IF-01 (워커 내부용 — API로는 UploadAccepted 를 돌려준다)
     document_id: int
     file_name: str
     page_count: int
     ocr_used: bool
     ocr_pages: list[int] = Field(default_factory=list, description="OCR 로 읽은 페이지 번호")
     extract_s: float
+
+
+class UploadAccepted(BaseModel):                 # IF-01 접수 응답 (202): 추출·요약은 워커가 순차 처리
+    job_id: str
+    file_name: str
 
 
 SummaryMode = Literal["default", "sections"]
@@ -126,7 +131,8 @@ class ListResponse(BaseModel):                   # IF-03
 
 
 class JobCreate(BaseModel):                      # 요약 작업 등록
-    document_id: int
+    document_id: int | None = None               # 둘 중 하나 필수: 문서 바로 등록
+    upload_job_id: str | None = None             # 또는 업로드 작업 ID: 문서 나오기 전 미리 대기열에 등록
     mode: SummaryMode = "default"
     llm: Literal["local", "ollama"] = "local"
 
@@ -134,7 +140,8 @@ class JobCreate(BaseModel):                      # 요약 작업 등록
 class JobInfo(BaseModel):
     job_id: str
     document_id: int | None = None       # 추출 전(업로드·추출중)에는 아직 없음
-    file_name: str
+    file_name: str                         # 표시용. 동일 여부 판정은 content_hash 로만 한다.
+    content_hash: str | None = None        # 업로드 바이트 SHA-256 (중복 등록 방지용 ID)
     mode: SummaryMode = "default"
     llm: str = "local"
     status: Literal["uploading", "extracting", "waiting", "extracted", "queued", "running", "done", "failed"] = "queued"
@@ -142,6 +149,7 @@ class JobInfo(BaseModel):
     result: SummaryResponse | None = None
     error: dict | None = None
     created_at: float = 0
+    queued_at: float | None = None   # 요약 큐 진입 시각. 대기열 FIFO 표시용
     started_at: float | None = None
     finished_at: float | None = None
 

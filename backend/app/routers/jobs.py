@@ -1,6 +1,8 @@
 """요약 작업 큐 API + 실시간 상태 WS (유일한 실시간 경로).
 
-- POST /api/jobs: 추출까지 끝난 작업을 요약 큐에 이어붙이고 즉시 반환 (없으면 새로 등록)
+- POST /api/jobs: 같은 문서·방식 진행중이 있으면 이어쓰고, 없으면 새로 등록한다.
+  upload_job_id 를 주면 문서 나오기 전 미리 대기열에 올린다 (추출 끝나면 자동 시작).
+  모드 변경은 덮어쓰기가 아니라 나란히 등록한다 — 취소는 사용자가 명시적으로만 한다.
 - GET /api/jobs: 대기중·실행중 우선 + 최근 완료/실패 (디버그·확인용)
 - GET /api/jobs/{job_id}: 단건 조회
 - WS /api/ws/jobs: 상태 브로드캐스트 (0.5초 간격·변경 시 전송, `watch: all`/`subscribe_doc`).
@@ -26,22 +28,33 @@ log = logging.getLogger("pdfbrief.jobs")
 
 @router.post("/api/jobs", response_model=JobInfo, summary="요약 작업 등록 (비동기)")
 def create_job(body: JobCreate, request: Request):
-    d = db.get_document(body.document_id)
+    llm = normalize_llm(body.llm)
+    document_id = body.document_id
+    if document_id is None and body.upload_job_id:
+        # 문서 나오기 전 예약: 업로드 작업에 매달아 대기열에 미리 올린다 (연결되면 자동 시작).
+        # 이미 연결됐으면(경합) 일반 경로로 넘어가 find_active 가 이어받는다.
+        job = jobstore.create_awaiting_upload(body.upload_job_id, body.mode, llm)
+        if job is not None:
+            log.info("job %s waiting for upload %s mode=%s (pre-link queue)",
+                     job["job_id"], body.upload_job_id, body.mode)
+            return job
+        up = jobstore.get_job(body.upload_job_id)
+        if up:
+            document_id = up["document_id"]
+    if document_id is None:
+        from ..errors import AppError
+        raise AppError("document_id 또는 upload_job_id 중 하나가 필요합니다.", message="요약할 대상을 확인해 주세요.")
+    d = db.get_document(document_id)
     if not d:
         from ..errors import NotFound
-        raise NotFound(f"document {body.document_id}")
-    llm = normalize_llm(body.llm)
-    job = jobstore.adopt(body.document_id, body.mode, llm)
-    if job is not None:
-        log.info("job %s document=%s mode=%s queued (adopted)", job["job_id"], body.document_id, body.mode)
-        return job
-    job = jobstore.find_active(body.document_id, body.mode)
+        raise NotFound(f"document {document_id}")
+    job = jobstore.find_active(document_id, body.mode)
     if job is not None:   # 같은 문서·방식이 이미 돌고 있으면 새로 만들지 않고 그걸 돌려준다
-        log.info("job %s document=%s mode=%s already active (reused)", job["job_id"], body.document_id, body.mode)
+        log.info("job %s document=%s mode=%s already active (reused)", job["job_id"], document_id, body.mode)
         return job
-    job = jobstore.create_job(body.document_id, d["file_name"], body.mode, llm,
-                              request.app.state.ai)
-    log.info("job %s document=%s mode=%s queued (fresh)", job["job_id"], body.document_id, body.mode)
+    job = jobstore.create_job(document_id, d["file_name"], body.mode, llm,
+                              request.app.state.ai, content_hash=d.get("content_hash"))
+    log.info("job %s document=%s mode=%s queued (fresh)", job["job_id"], document_id, body.mode)
     return job
 
 
@@ -58,6 +71,16 @@ def get_job(job_id: str):
         from ..errors import NotFound
         raise NotFound(f"job {job_id}")
     return job
+
+
+@router.delete("/api/jobs/{job_id}", summary="작업 취소 (프론트 타임아웃·사용자 취소)")
+def cancel_job(job_id: str):
+    """대기중이면 즉시 실패(CANCELLED)로 닫고, 실행중이면 다음 단계에서 멈춘다.
+    이미 끝난 작업은 cancelled=false 로 돌려준다 (타임아웃 후 best-effort 호출용)."""
+    from ..errors import NotFound
+    if jobstore.get_job(job_id) is None:
+        raise NotFound(f"job {job_id}")
+    return {"cancelled": jobstore.cancel_job(job_id)}
 
 
 @router.get("/api/documents/{doc_id}/active-job", response_model=JobInfo | None,

@@ -12,7 +12,7 @@ interface Props {
   fileError: string | null
   accept: string[]
   maxMb: number
-  busy: boolean                         // 처리 중이면 요약 방식·시작하기 잠금. 파일은 고를 수 있음 (대기열이 있어 다른 파일을 올려도 됨)
+  busy: boolean                         // 처리 중에도 파일 고르기·추가 등록 가능 (서버 대기열). busy 는 안내 문구에만 쓴다
   canSubmit: boolean
   submitBlockedReason: string | null
   onFile: (f: File) => void
@@ -60,7 +60,16 @@ export function UploadCard(p: Props) {
   useEffect(() => {                                  // 최근 파일: 있으면 진입 화면에, 없거나 실패하면 숨김
     let alive = true
     api.list('', 1).then((r) => {
-      if (alive) setRecent(r.items.slice(0, 5).map((d) => ({ id: d.document_id, name: d.file_name })))
+      // 행 = 문서×방식이라 같은 문서가 여러 번 올 수 있다 — 문서 ID로 중복 제거 후 5건
+      const seen = new Set<number>()
+      const recents: { id: number; name: string }[] = []
+      for (const d of r.items) {
+        if (seen.has(d.document_id)) continue
+        seen.add(d.document_id)
+        recents.push({ id: d.document_id, name: d.file_name })
+        if (recents.length >= 5) break
+      }
+      if (alive) setRecent(recents)
     }).catch(() => undefined)
     return () => { alive = false }
   }, [])
@@ -103,7 +112,7 @@ export function UploadCard(p: Props) {
                   title={p.busy ? '다른 파일 올리기 (진행 중인 작업은 계속됩니다)' : '다른 파일로 바꾸기'}>변경하기</button>
               </div>
               <div className="go-row">
-                <SegToggle options={SUMMARY_MODE_OPTIONS} value={p.summaryMode} disabled={p.busy} onChange={(v) => p.onSummaryMode(v as SummaryMode)} />
+                <SegToggle options={SUMMARY_MODE_OPTIONS} value={p.summaryMode} onChange={(v) => p.onSummaryMode(v as SummaryMode)} />
                 <button
                   type="button"
                   className="btn primary start"

@@ -1,10 +1,9 @@
 // Axios 공통 인스턴스 + API 함수. 오류 응답은 여기 한 곳에서 화면 메시지(MSG)로 바꾼다 (화면 정의서 4장).
-import axios, { AxiosError, type AxiosRequestConfig } from 'axios'
-import { newStreamState, pushText, type ExtractProgress } from '../lib/progress'
+import axios, { AxiosError } from 'axios'
 import { MSG, type MsgId } from '../messages'
 import type {
   ClientConfig, DeleteResponse, DocumentDetail, JobInfo, JobListResponse, ListResponse, ReindexResponse, SimilarResponse,
-  SummaryMode, SummaryResponse, UploadResponse,
+  SummaryMode, UploadAccepted,
 } from './types'
 
 export const http = axios.create({ baseURL: '/api' })
@@ -55,101 +54,42 @@ async function call<T>(p: Promise<{ data: T }>, fallback?: MsgId): Promise<T> {
   }
 }
 
-/** ?stream=1 NDJSON 응답: 누적 응답 텍스트에서 완성된 줄만 꺼내 진행을 알리고, 마지막 줄({done})에서 결과·오류를 꺼낸다.
- *
- *  config.timeout 은 '진행 없음' 제한 시간이다: 파일을 보내는 중이거나 서버에서 진행 줄이 올 때마다 다시 잰다.
- *  전체 시간으로 자르면 쪽·그림이 많은 문서(특히 쪽 수를 미리 모르는 HWP·Office)는 서버가 잘 처리하는 중에도
- *  화면이 먼저 포기한다 (docs/ISSUE-hwp-upload-timeout.md). */
-async function postStream<T>(url: string, data: unknown, config: AxiosRequestConfig,
-                             onProgress: ((p: ExtractProgress) => void) | undefined, fallback: MsgId): Promise<T> {
-  const st = newStreamState()
-  let final: { result?: T; error?: ErrorBody['error'] } = {}
-  const feed = (fullText: string) => {
-    for (const ev of pushText(st, fullText)) {
-      if (ev.done === true) final = ev as typeof final
-      else if (typeof ev.page === 'number' && typeof ev.step === 'string') onProgress?.(ev as unknown as ExtractProgress)
-    }
-  }
-
-  const { timeout: idleMs, signal: outer, onUploadProgress, ...rest } = config
-  const ctrl = new AbortController()
-  let timedOut = false
-  let timer: ReturnType<typeof setTimeout> | undefined
-  const touch = () => {                                  // 진행이 있을 때마다 '진행 없음' 타이머를 다시 건다
-    if (!idleMs) return
-    clearTimeout(timer)
-    timer = setTimeout(() => { timedOut = true; ctrl.abort() }, idleMs)
-  }
-  const forwardAbort = () => ctrl.abort()                // 화면이 취소하면(다른 문서로 이동 등) 그대로 전달
-  if (outer?.aborted) ctrl.abort()
-  else outer?.addEventListener?.('abort', forwardAbort)
-  touch()
-  try {
-    const res = await http.post(url, data, {
-      ...rest, responseType: 'text', signal: ctrl.signal,
-      onUploadProgress: (e) => { touch(); onUploadProgress?.(e) },
-      onDownloadProgress: (e) => {
-        touch()
-        const xhr = (e.event?.target ?? null) as { responseText?: string } | null
-        if (xhr && typeof xhr.responseText === 'string') feed(xhr.responseText)
-      },
-    })
-    feed(typeof res.data === 'string' ? res.data : '')
-    if (final.error) throw toApiError({ response: { data: { error: final.error }, status: 422 } }, fallback)
-    if (!final.result) throw toApiError({ code: 'ECONNABORTED' }, fallback)   // 결과 없이 끊긴 스트림은 시간 초과로 안내
-    return final.result
-  } catch (err) {
-    if (timedOut) {
-      const min = Math.round((idleMs ?? 0) / 60000)
-      throw new ApiError(MSG[fallback], fallback, 'TIMEOUT', `제한 시간 초과 (${min}분 동안 진행 없음)`)
-    }
-    throw toApiError(err, fallback)
-  } finally {
-    clearTimeout(timer)
-    outer?.removeEventListener?.('abort', forwardAbort)
-  }
-}
-
 export const api = {
   config: () => call<ClientConfig>(http.get('/config')),
 
-  /** IF-01 업로드 및 텍스트·OCR 추출. onExtractProgress 를 주면 ?stream=1 로 받아 쪽·단계 진행을 알린다 (NDJSON) */
+  /** IF-01 업로드 접수 (202 즉시 반환). 추출·요약은 서버 워커가 순차 처리하고,
+   *  진행률은 WS·작업 조회 폴링으로 따라간다 (업로드 HTTP 자체는 파일 전송만 한다).
+   *  mode 는 접수 때 확정 — 추출 완료 후 서버가 이 방식으로 바로 요약까지 간다. */
   upload: (file: File, opts: { onProgress?: (pct: number) => void; onUploaded?: () => void; timeoutMs?: number; signal?: AbortSignal;
-                              onExtractProgress?: (p: ExtractProgress) => void }) => {
+                              mode?: SummaryMode }) => {
     const form = new FormData()
     form.append('file', file)
+    form.append('mode', opts.mode ?? 'default')
     // 그림 속 글자 읽기는 서버 기본값(켬)을 따른다 (v0.16 화면 선택 제거)
     const onUploadProgress = (e: { loaded: number; total?: number }) => {
       const pct = e.total ? Math.round((e.loaded / e.total) * 100) : 0
       opts.onProgress?.(pct)
       if (e.total && e.loaded >= e.total) opts.onUploaded?.()
     }
-    if (!opts.onExtractProgress) {
-      return call<UploadResponse>(http.post('/documents', form, { timeout: opts.timeoutMs, signal: opts.signal, onUploadProgress }), 'MSG-03')
-    }
-    return postStream<UploadResponse>('/documents?stream=1', form,
-      { timeout: opts.timeoutMs, signal: opts.signal, onUploadProgress }, opts.onExtractProgress, 'MSG-03')
+    return call<UploadAccepted>(http.post('/documents', form, { timeout: opts.timeoutMs, signal: opts.signal, onUploadProgress }), 'MSG-03')
   },
 
-  /** IF-02 키워드 분류 및 요약 (로컬 모델). mode: 'sections' 이면 내용 구간별 요약도 만든다.
-   *  onProgress 를 주면 ?stream=1 로 받아 조각 메모·구간·최종 요약 단계를 알린다 (NDJSON) */
-  summarize: (id: number, opts: { timeoutMs?: number; signal?: AbortSignal; mode?: SummaryMode;
-                                  onProgress?: (p: ExtractProgress) => void } = {}) => {
-    const body = { llm: 'local', mode: opts.mode ?? 'default' }
-    const config = { timeout: opts.timeoutMs, signal: opts.signal }
-    if (!opts.onProgress) return call<SummaryResponse>(http.post(`/documents/${id}/summary`, body, config))
-    return postStream<SummaryResponse>(`/documents/${id}/summary?stream=1`, body, config, opts.onProgress, 'MSG-04')
-  },
-
-  /** 요약 작업 큐 (WCS 대기열·이어보기용). 등록 후 즉시 반환, WS/poll 로 완료를 본다 */
-  createJob: (id: number, opts: { mode?: SummaryMode } = {}) =>
-    call<JobInfo>(http.post('/jobs', { document_id: id, llm: 'local', mode: opts.mode ?? 'default' }), 'MSG-04'),
+  /** 요약 작업 큐 (재요약·방식 변경용). 등록 후 즉시 반환, WS/poll 로 완료를 본다.
+   *  upload_job_id 를 주면 문서 나오기 전 미리 대기열에 올린다 (추출 끝나면 자동 시작) */
+  createJob: (opts: { documentId?: number; uploadJobId?: string; mode?: SummaryMode } = {}) =>
+    call<JobInfo>(http.post('/jobs', {
+      document_id: opts.documentId ?? null, upload_job_id: opts.uploadJobId ?? null,
+      llm: 'local', mode: opts.mode ?? 'default',
+    }), 'MSG-04'),
   /** 따라가기용 최종 요약 꼬리: since 이후 새 글자만. WS 0.5초·폴링 2초 뭉텅이를 메운다 */
   jobDraftTail: (jobId: string, since: number, opts: { timeoutMs?: number; signal?: AbortSignal } = {}) =>
     call<{ text: string; len: number; done: boolean }>(
       http.get(`/jobs/${jobId}/draft-tail`, { params: { since }, timeout: opts.timeoutMs, signal: opts.signal })),
   jobs: () => call<JobListResponse>(http.get('/jobs')),
   job: (jobId: string) => call<JobInfo>(http.get(`/jobs/${jobId}`)),
+  /** 작업 취소 (타임아웃 후 best-effort 호출 — 이미 끝났으면 cancelled=false) */
+  cancelJob: (jobId: string) =>
+    call<{ cancelled: boolean }>(http.delete(`/jobs/${jobId}`)),
   activeJob: (docId: number) => call<JobInfo | null>(http.get(`/documents/${docId}/active-job`)),
 
   /** IF-03 문서 목록·검색 */

@@ -12,13 +12,16 @@ export function useJobDraft(jobId: string | undefined, timeoutMs: number): strin
     let alive = true
     let since = 0
     let acc = ''
-    const deadline = Date.now() + timeoutMs
+    // 서버가 응답하는 한 계속 따라간다 — 서버 침묵이 timeoutMs 를 넘길 때만 멈춘다.
+    // (서버가 기한을 넘기면 스스로 실패로 닫고 done 을 보내므로, 응답만 오면 기다려도 된다)
+    let deadline = Date.now() + timeoutMs
     ;(async () => {
       for (;;) {
         if (!alive || Date.now() > deadline) return
         try {
           const t = await api.jobDraftTail(jobId, since, { timeoutMs: 10000 })
           if (!alive) return
+          deadline = Date.now() + timeoutMs
           acc = t.len < since ? t.text : acc + t.text   // 잘림·재시작이면 통째로 교체
           since = t.len
           const snap = acc

@@ -17,8 +17,9 @@ const CHROME = process.env.CHROME_PATH ?? {
 fs.mkdirSync(OUT, { recursive: true })
 const results = []
 let imageOcrField = null
-let streamUsed = false
-const UPLOAD_URL = /\/api\/documents(\?[^/]*)?$/      // IF-01 (진행 스트리밍이면 ?stream=1)
+let uploadAccepted = false   // IF-01 즉시 접수(202) 여부. 진행은 WS·작업 조회로 따라간다 (스트리밍 없음)
+let streamRequested = false
+const UPLOAD_URL = /\/api\/documents(\?[^/]*)?$/
 const check = (name, ok, extra = '') => { results.push({ name, ok }); console.log(`${ok ? '✓' : '✗'} ${name}${extra ? ` — ${extra}` : ''}`) }
 const shot = (page, name) => page.screenshot({ path: path.join(OUT, `${name}.png`), fullPage: false })
 
@@ -74,9 +75,14 @@ try {
   check('모델 선택(ChatGPT) 없음', (await page.getByLabel('ChatGPT').count()) === 0 && (await page.getByText('ChatGPT').count()) === 0)
   check('그림 속 글자 읽기 체크박스 없음', (await page.getByLabel(/그림 속 글자도 읽기/).count()) === 0)
   page.on('request', (req) => {
-    if (UPLOAD_URL.test(req.url()) && req.method() === 'POST' && imageOcrField === null) {
-      imageOcrField = (req.postData() ?? '').includes('name="image_ocr"')
-      streamUsed = req.url().includes('stream=1')
+    if (UPLOAD_URL.test(req.url()) && req.method() === 'POST') {
+      if (imageOcrField === null) imageOcrField = (req.postData() ?? '').includes('name="image_ocr"')
+      if (req.url().includes('stream=1')) streamRequested = true
+    }
+  })
+  page.on('response', async (res) => {
+    if (UPLOAD_URL.test(res.url()) && res.request().method() === 'POST' && res.status() === 202) {
+      uploadAccepted = true
     }
   })
 
@@ -96,7 +102,7 @@ try {
   await page.getByRole('button', { name: '시작하기', exact: true }).last().click()
   await page.getByText(/요약 중|업로드 중|텍스트 추출 중|텍스트 읽는 중|글자 인식|그림·표 읽는 중/).first().waitFor()
   await shot(page, '03-processing')
-  check('SCR-02 처리 중 입력 잠금', await page.getByRole('button', { name: '시작하기', exact: true }).isDisabled())
+  check('SCR-02 처리 중에도 추가 등록 가능 (시작하기 활성 유지)', await page.getByRole('button', { name: '시작하기', exact: true }).isEnabled())
   await page.locator('.preview-main .preview-big').waitFor({ timeout: 20000 })
   await page.waitForRequest('**/api/documents/*/summary', { timeout: 120000 })
   await page.locator('.thumb').nth(1).waitFor({ timeout: 15000 })
@@ -161,7 +167,7 @@ try {
   await page.getByRole('button', { name: '시작하기', exact: true }).last().click()
   await page.getByText('개요', { exact: true }).waitFor()
   check('업로드에 image_ocr 를 보내지 않음 (서버 기본값 켬)', imageOcrField === false)
-  check('업로드는 진행 스트리밍(?stream=1)', streamUsed)
+  check('업로드는 즉시 접수(202, 스트리밍 없음)', uploadAccepted && !streamRequested)
   check('다시 시도는 요약(IF-02)만 재호출', uploadCalls === 1 && summaryCalls === 2, `upload=${uploadCalls} summary=${summaryCalls}`)
   check('MSG-08 완료 안내', await page.getByText('요약이 완료되었습니다').isVisible())
   await page.waitForTimeout(300)
@@ -350,6 +356,13 @@ try {
   const fd = new FormData()
   fd.append('file', new Blob([fs.readFileSync(path.resolve(SAMPLES, '../samples_real/arch_10p.pdf'))]), 'arch_10p.pdf')
   const other = await fetch(`${BASE}/api/documents`, { method: 'POST', body: fd }).then((r) => r.json())
+  // 202 즉시 접수 → 작업 연결될 때까지 기다렸다가 직접 요약 (IF-02) 호출
+  for (let i = 0; i < 120; i++) {
+    const j = await fetch(`${BASE}/api/jobs/${other.job_id}`).then((r) => r.json())
+    if (j.document_id != null) { other.document_id = j.document_id; break }
+    if (j.status === 'failed') throw new Error(`e2e upload failed: ${JSON.stringify(j.error)}`)
+    await new Promise((r) => setTimeout(r, 1000))
+  }
   await fetch(`${BASE}/api/documents/${other.document_id}/summary`, {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ mode: 'default' }) })
   await page.locator('.tabs').getByRole('button', { name: '문서 목록' }).click()

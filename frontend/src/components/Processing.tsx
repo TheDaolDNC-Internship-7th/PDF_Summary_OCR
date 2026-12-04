@@ -54,7 +54,7 @@ export function Processing({ stage, uploadPct, extractKind, startedAt, progress,
     const t = setInterval(() => setNow(Date.now()), 1000)   // 1초마다 경과 시간 갱신
     return () => clearInterval(t)
   }, [])
-  const waiting = waitingNote != null && stage === 'summarizing'
+  const waiting = waitingNote != null && (stage === 'summarizing' || stage === 'extracting')
   const live = progress && stage !== 'uploading' && !waiting ? progressView(progress, extractKind) : null
   const label = stage === 'uploading' ? `업로드 중… ${uploadPct}%`
     : waiting ? summaryLabel(summaryMode, jobNote, waitingNote ?? '')

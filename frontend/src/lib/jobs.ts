@@ -6,11 +6,17 @@ export const isPillJob = (j: JobInfo) =>
   j.status === 'uploading' || j.status === 'extracting' || j.status === 'waiting'
   || j.status === 'queued' || j.status === 'running'
 
-/** 대기열(요약 대기 + 추출 대기, 생성순). 알약·목록의 `대기 N번째` 표시용 */
+/** 대기열 순서 키: 요약(queued)은 큐 진입 시각, 추출 대기(waiting)는 업로드 도착 시각.
+ *  백엔드 FIFO(_order_key)와 같은 기준 — created_at 으로만 따지면 뒤늦게 등록한 요약이 맨 앞으로 뛴다 */
+export function waitKey(j: JobInfo): number {
+  return j.status === 'queued' ? (j.queued_at ?? j.created_at) : j.created_at
+}
+
+/** 대기열(요약 대기 + 추출 대기, FIFO순). 알약·목록의 `대기 N번째` 표시용 */
 export function waitList(jobs: JobInfo[]): JobInfo[] {
   return jobs
     .filter((j) => j.status === 'queued' || j.status === 'waiting')
-    .sort((a, b) => a.created_at - b.created_at)
+    .sort((a, b) => waitKey(a) - waitKey(b))
 }
 
 /** 대기열에서의 순서 (0부터). 대기열 밖이면 -1 */
@@ -109,8 +115,9 @@ export function stageDetail(j: Pick<JobInfo, 'status' | 'progress'>): string {
   return v
 }
 
-/** 진행중 뱃지 문구: 대기 N번째 / 세부 진행률 */
+/** 진행중 뱃지 문구: 실패 / 대기 N번째 / 세부 진행률 */
 export function jobBadge(j: JobInfo, queueIndex: number): string {
+  if (j.status === 'failed') return '실패'
   if (j.status === 'queued' || j.status === 'waiting') return queueIndex > 0 ? `대기 ${queueIndex + 1}번째` : '대기중'
   return stageDetail(j)
 }

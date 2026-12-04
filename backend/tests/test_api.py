@@ -47,9 +47,23 @@ def test_reject_too_large(make_client, digital_pdf):
     assert r.status_code == 413 and r.json()["error"]["msg_id"] == "MSG-02"
 
 
+def _wait_job(client, job_id: str, timeout: float = 120.0):
+    import time as _time
+    t0 = _time.time()
+    while True:
+        j = client.get(f"/api/jobs/{job_id}").json()
+        if j["status"] in ("done", "failed"):
+            return j
+        assert _time.time() - t0 < timeout, f"job {job_id} not finished in {timeout}s"
+        _time.sleep(0.5)
+
+
 def test_broken_pdf_is_extract_failure(client):
-    r = upload(client, b"%PDF-1.7\n garbage garbage", "broken.pdf")
-    assert r.status_code == 422 and r.json()["error"]["msg_id"] == "MSG-03"
+    r = client.post("/api/documents", files={"file": ("broken.pdf", b"%PDF-1.7\n garbage garbage", "application/octet-stream")})
+    assert r.status_code == 202, r.text                       # 접수는 받고 워커가 추출 실패로 닫는다
+    j = _wait_job(client, r.json()["job_id"])
+    assert j["status"] == "failed" and j["error"]["code"] == "EXTRACT_FAILED"
+    assert j["error"]["msg_id"] == "MSG-03"
 
 
 # ------------------------------------------------------------- IF-02 요약
@@ -84,9 +98,9 @@ class CountingAI(FakeAI):
     def __init__(self):
         self.calls = []
 
-    def chat(self, llm, system, prompt, schema=None):
+    def chat(self, llm, system, prompt, schema=None, on_text=None):
         self.calls.append(bool(schema))
-        return super().chat(llm, system, prompt, schema)
+        return super().chat(llm, system, prompt, schema, on_text)
 
 
 def test_long_document_is_summarized_in_chunks(make_client, digital_pdf):       # FR-06
@@ -143,11 +157,11 @@ class BrokenOnceAI(FakeAI):
     def __init__(self):
         self.n = 0
 
-    def chat(self, llm, system, prompt, schema=None):
+    def chat(self, llm, system, prompt, schema=None, on_text=None):
         self.n += 1
         if self.n == 1:
             return "죄송합니다, JSON 이 아닙니다", "fake-llm"
-        return super().chat(llm, system, prompt, schema)
+        return super().chat(llm, system, prompt, schema, on_text)
 
 
 def test_summary_retries_when_json_broken(make_client, digital_pdf):
@@ -161,13 +175,13 @@ class CtxOverflowAI(FakeAI):
     def __init__(self):
         self.final_calls = 0
 
-    def chat(self, llm, system, prompt, schema=None):
+    def chat(self, llm, system, prompt, schema=None, on_text=None):
         if schema is not None and "통합해" in prompt:
             self.final_calls += 1
             if self.final_calls == 1:
                 from app.errors import AIFailed
                 raise AIFailed("server error 400: request exceeds the available context size (8192 tokens)")
-        return super().chat(llm, system, prompt, schema)
+        return super().chat(llm, system, prompt, schema, on_text)
 
 
 def test_summary_retries_truncated_on_context_overflow(make_client, digital_pdf):
@@ -279,9 +293,11 @@ def test_fake_summary_uses_document_not_prompt(client, digital_pdf):
 
 def test_too_many_pages_is_rejected_not_truncated(make_client, digital_pdf):     # DF-02
     with make_client(patch={"extract": {"max_pages": 1}}) as c:
-        r = upload(c, digital_pdf, "두쪽.pdf")
-        assert r.status_code == 413 and r.json()["error"]["code"] == "TOO_MANY_PAGES"
-        assert "2쪽" in r.json()["error"]["message"] and "1쪽 이하" in r.json()["error"]["message"]
+        r = c.post("/api/documents", files={"file": ("두쪽.pdf", digital_pdf, "application/octet-stream")})
+        assert r.status_code == 202, r.text                          # 접수는 받고 워커가 거부로 닫는다
+        j = _wait_job(c, r.json()["job_id"])
+        assert j["status"] == "failed" and j["error"]["code"] == "TOO_MANY_PAGES"
+        assert "2쪽" in j["error"]["message"] and "1쪽 이하" in j["error"]["message"]
         assert c.get("/api/documents").json()["total"] == 0                     # 일부만 저장하지 않음
         assert c.get("/api/config").json()["max_pages"] == 1
 
@@ -307,24 +323,7 @@ def test_detail_keeps_ocr_blocks(client, scan_png):
     assert any(b["rescued"] for b in page["blocks"])              # 빈 그림 블록 → 그림 읽기(가짜 Surya) 결과
 
 
-def test_upload_stream_reports_pages_and_final_result(client, scanned_pdf):
-    r = client.post("/api/documents?stream=1", files={"file": ("scan.pdf", scanned_pdf, "application/octet-stream")})
-    assert r.status_code == 200, r.text
-    lines = [json.loads(ln) for ln in r.text.strip().split("\n")]
-    assert lines[-1]["done"] is True and lines[-1]["result"]["page_count"] == 2
-    steps = [(e.get("page"), e.get("pages"), e.get("step")) for e in lines[:-1]]
-    assert (1, 2, "ocr") in steps and (2, 2, "ocr") in steps and any(s == "figures" for *_, s in steps)
-
-
-def test_upload_stream_reports_error_as_final_line(client):
-    r = client.post("/api/documents?stream=1",
-                    files={"file": ("broken.pdf", b"%PDF-1.7\n garbage garbage", "application/octet-stream")})
-    assert r.status_code == 200, r.text
-    lines = [json.loads(ln) for ln in r.text.strip().split("\n")]
-    assert lines[-1]["done"] is True and lines[-1]["error"]["msg_id"] == "MSG-03"
-
-
 def test_upload_stream_validation_error_is_plain_response(client):
     """형식 오류는 스트림을 열기 전에 일반 오류 응답 (MSG-01)."""
-    r = client.post("/api/documents?stream=1", files={"file": ("a.exe", b"MZ....", "application/octet-stream")})
+    r = client.post("/api/documents", files={"file": ("a.exe", b"MZ....", "application/octet-stream")})
     assert r.status_code == 415 and r.json()["error"]["msg_id"] == "MSG-01"

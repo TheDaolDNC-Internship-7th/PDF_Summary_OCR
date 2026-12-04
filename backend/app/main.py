@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import sys
 import time
 from contextlib import asynccontextmanager
@@ -30,11 +31,35 @@ from .services import office as office_service
 
 log = logging.getLogger("pdfbrief")
 
+# 2초 폴링(작업 목록·단건 조회·요약 꼬리) 경로. access 로그(앱 미들웨어·uvicorn 자체)에서 정상 응답은 뺀다.
+_POLL_PATH_RE = re.compile(r"^/api/jobs(?:/[^/]+(?:/draft-tail)?)?$")
+
+
+class _PollAccessFilter(logging.Filter):
+    """uvicorn 자체 access 로그용: 폴링 정상 응답이면 버린다 (오류는 남긴다).
+    uvicorn 0.54 형식 '%s - "%s %s HTTP/%s" %d' = (client, method, path, version, status)."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            args = record.args
+            if isinstance(args, tuple) and len(args) >= 5:
+                method, path, status = args[1], args[2], args[4]
+                if (method == "GET" and isinstance(status, int) and status < 400
+                        and isinstance(path, str) and _POLL_PATH_RE.match(path.split("?", 1)[0])):
+                    return False
+        except Exception:
+            pass
+        return True
+
 
 def setup_logging(cfg: dict) -> None:
     """요청·오류·AI 호출 시간을 파일 로그로 (NFR-08)."""
     log_dir = config.resolve(cfg.get("storage", {}).get("log_dir", "logs"))
     log_dir.mkdir(parents=True, exist_ok=True)
+    # 직접 실행(uvicorn app.main:app)·python -m app 둘 다 create_app import 때 여기 거쳐 필터가 붙는다
+    access = logging.getLogger("uvicorn.access")
+    if not any(isinstance(f, _PollAccessFilter) for f in access.filters):
+        access.addFilter(_PollAccessFilter())
     root = logging.getLogger("pdfbrief")
     if root.handlers:
         return
@@ -88,11 +113,13 @@ def create_app(cfg: dict | None = None, ai: ai_service.AIService | None = None) 
                        allow_methods=["*"], allow_headers=["*"],
                        expose_headers=["Content-Disposition"])
 
+    # 2초 폴링(작업 목록·단건·요약 꼬리)은 정상 응답이면 access 로그에서 뺀다 — 로그가 묻힘. 오류는 남긴다.
     @app.middleware("http")
     async def access_log(request: Request, call_next):
         t0 = time.perf_counter()
         response = await call_next(request)
-        if request.url.path.startswith("/api"):
+        if request.url.path.startswith("/api") and not (
+                response.status_code < 400 and _POLL_PATH_RE.match(request.url.path)):
             log.info("%s %s -> %s %.2fs", request.method, request.url.path, response.status_code, time.perf_counter() - t0)
         return response
 
@@ -129,6 +156,7 @@ def create_app(cfg: dict | None = None, ai: ai_service.AIService | None = None) 
             "max_upload_mb": c.get("upload", {}).get("max_mb", 20),
             "allowed_exts": c.get("upload", {}).get("allowed_exts", []),
             "ai_timeout_s": c.get("ai", {}).get("timeout_s", 600),
+            "job_timeout_s": (c.get("jobs", {}) or {}).get("timeout_s", 7200),   # 작업 전체 기한 (서버 소유, 프론트는 여유를 두고 따름)
             "page_size": c.get("search", {}).get("page_size", 10),
             "max_pages": c.get("extract", {}).get("max_pages", 300),
             "image_ocr_default": bool((c.get("extract", {}).get("image_ocr") or {}).get("enabled", True)),

@@ -348,6 +348,12 @@ mark.flash, .page-text.flash { box-shadow: 0 0 0 3px #ffb020 !important; border-
 .doc-table tbody tr:hover .row-del, .row-del:focus-visible { opacity: 1; }
 .row-del:hover:not(:disabled) { background: #fdeceb; border-color: #f0c9c6; }
 .row-del:disabled { cursor: not-allowed; opacity: 1; background: #fdeceb; border-color: #f0c9c6; }
+/* 목록 선택 삭제 */
+.check-col { width: 30px; text-align: center; }
+.check-col input[type="checkbox"] { width: 15px; height: 15px; accent-color: var(--accent); cursor: pointer; vertical-align: middle; }
+.check-col input[type="checkbox"]:disabled { cursor: not-allowed; }
+.bulk-bar { display: flex; align-items: center; gap: 10px; padding: 8px 4px 10px; }
+.bulk-bar strong { color: var(--text); }
 @media (hover: none) { .row-del { opacity: 1; } }
 .doc-table .time { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .doc-table tr.same-upload td { border-top: 0; }
@@ -438,7 +444,23 @@ mark.flash, .page-text.flash { box-shadow: 0 0 0 3px #ffb020 !important; border-
 /* 공통 알림 */
 .banner { padding: 8px 12px; border-radius: 8px; margin-bottom: 10px; background: #fff4f3; border: 1px solid #f0c2be; display: flex; gap: 10px; align-items: center; }
 .toast { position: fixed; top: 18px; left: 50%; transform: translateX(-50%); background: #1f8a5b; color: #fff;
-  padding: 9px 18px; border-radius: 8px; box-shadow: 0 4px 14px rgba(0,0,0,.15); z-index: 10; font-weight: 600; }
+  padding: 9px 18px; border-radius: 8px; box-shadow: 0 4px 14px rgba(0,0,0,.15); z-index: 10; font-weight: 600;
+  display: flex; align-items: center; gap: 10px; max-width: 80vw; }
+/* 오류 알림: X를 눌러 읽음 표시하기 전까지 유지 */
+.toast.err { background: #b3261e; }
+.toast-x { flex: none; width: 22px; height: 22px; border-radius: 50%; border: 1px solid rgba(255,255,255,.6);
+  background: transparent; color: #fff; font-size: 14px; line-height: 1; cursor: pointer; padding: 0; }
+.toast-x:hover { background: rgba(255,255,255,.2); }
+/* 오류 알림 세부 사유 */
+.toast-detail { font-size: 12px; font-weight: 400; }
+.toast-detail summary { cursor: pointer; text-decoration: underline; white-space: nowrap; }
+.toast-detail-body { margin-top: 4px; max-width: 60vw; max-height: 120px; overflow: auto;
+  white-space: pre-wrap; word-break: break-all; font-weight: 400; }
+/* 알약 드롭다운 실패 항목 지우기 */
+.queue-x { flex: none; width: 20px; height: 20px; border-radius: 50%; border: 0; background: transparent;
+  color: var(--muted); font-size: 14px; line-height: 1; cursor: pointer; display: inline-flex;
+  align-items: center; justify-content: center; }
+.queue-x:hover { background: #f0c2be; color: var(--danger); }
 
 /* 오른쪽 가장자리 모델 목록 (‹ 열기 / › 닫기) — 확대 팝업(z 20)보다 아래 */
 .model-tab {

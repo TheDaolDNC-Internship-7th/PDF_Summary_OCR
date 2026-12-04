@@ -6,6 +6,7 @@ import logging
 import mimetypes
 import queue
 import threading
+import time
 import uuid
 from pathlib import Path
 from urllib.parse import quote
@@ -14,9 +15,9 @@ from fastapi import APIRouter, File, Form, Query, Request, UploadFile
 from fastapi.responses import FileResponse, Response, StreamingResponse
 
 from .. import config, db
-from ..errors import AppError, NotFound
+from ..errors import AppError, Cancelled, JobCancelled, JobTimeout, NotFound, Timeout
 from ..schemas import (DeleteResponse, DocumentDetail, ListItem, ListResponse, SummaryMode, SummaryRequest,
-                       SummaryResponse, UploadResponse)
+                       SummaryResponse, UploadAccepted, UploadResponse)
 from ..services import export, extract, hwp, office, search, summarize
 from ..services.ai import normalize_llm
 
@@ -36,20 +37,40 @@ def _doc_or_404(doc_id: int) -> dict:
 
 
 # ------------------------------------------------------------------ IF-01
-def _store_upload(cfg: dict, data: bytes, name: str, kind: str, ex: extract.Extracted, image_ocr) -> UploadResponse:
-    """추출 결과를 저장하고 IF-01 응답을 만든다 (일반·스트리밍 공용)."""
+def _content_hash(data: bytes) -> str:
+    """업로드 바이트의 SHA-256 — 동일 내용 판정용 ID (파일명 무관)."""
+    import hashlib
+    return hashlib.sha256(data).hexdigest()
+
+
+def _discard_staged(stored: Path, kind: str | None) -> None:
+    """추출 실패 시 업로드 잔해(원본·미리보기 사이드카)를 지운다."""
+    try:
+        stored.unlink(missing_ok=True)
+        if kind:
+            extract.preview_path(stored, kind).unlink(missing_ok=True)
+    except OSError:
+        log.warning("staged file cleanup failed: %s", stored, exc_info=True)
+
+
+def _store_upload(cfg: dict, data: bytes, name: str, kind: str, ex: extract.Extracted, image_ocr,
+                  content_hash: str | None = None, pre_stored: Path | None = None) -> UploadResponse:
+    """추출 결과를 저장하고 IF-01 응답을 만든다.
+    pre_stored 가 있으면(워커 경로) 그 파일을 쓰고, 없으면(직접 호출 — 현재 없음) 새로 쓴다."""
     pages, ocr_model, took, converted = ex
     up_dir = config.resolve(cfg.get("storage", {}).get("data_dir", "data")) / "uploads"
     up_dir.mkdir(parents=True, exist_ok=True)
-    stored = up_dir / f"{uuid.uuid4().hex}{Path(name).suffix.lower()}"
+    stored = pre_stored or (up_dir / f"{uuid.uuid4().hex}{Path(name).suffix.lower()}")
     paths = [stored]
     if converted is not None:
         paths.append(extract.preview_path(stored, kind))
     try:
-        stored.write_bytes(data)                              # 원본은 항상 그대로 보관
+        if pre_stored is None:
+            stored.write_bytes(data)                          # 원본은 항상 그대로 보관 (워커 경로는 접수 때 이미 씀)
         if converted is not None:                            # HWP·Office 미리보기 PDF
             paths[1].write_bytes(converted)
-        doc_id = db.create_document(name, stored, len(data), kind, pages, ocr_model, round(took, 2))
+        doc_id = db.create_document(name, stored, len(data), kind, pages, ocr_model, round(took, 2),
+                                    content_hash=content_hash)
     except Exception:
         for path in paths:
             try:
@@ -65,25 +86,18 @@ def _store_upload(cfg: dict, data: bytes, name: str, kind: str, ex: extract.Extr
 
 
 def _record_extract(job_id: str, ev) -> None:
-    """추출 진행 1건을 작업 레지스트리에 기록한다 (알약용)."""
+    """추출 진행 1건을 작업 레지스트리에 기록한다 (알약용). 취소·기한초과된 작업은 중단 신호를 올린다."""
+    from ..services import jobs as jobstore
+    if jobstore.is_cancelled(job_id):
+        raise JobCancelled(f"job {job_id} cancelled during extract")
+    if jobstore.deadline_exceeded(job_id):
+        raise JobTimeout(f"job {job_id} exceeded job timeout during extract")
     try:
         if isinstance(ev, dict):
-            from ..services import jobs as jobstore
             jobstore.update_progress(job_id, {"stage": "extracting", "step": ev.get("step"),
                                               "page": ev.get("page"), "pages": ev.get("pages")})
     except Exception:
         pass
-
-
-def _track_extract(job_id: str | None, on_progress):
-    """추출 진행 알림을 작업 레지스트리에도 기록하고 원래 곳으로 전달한다."""
-    if job_id is None or on_progress is None:
-        return on_progress
-
-    def _wrapped(ev):
-        _record_extract(job_id, ev)
-        return on_progress(ev)
-    return _wrapped
 
 
 def _stream_events(what: str, work):
@@ -94,6 +108,12 @@ def _stream_events(what: str, work):
     def worker():
         try:
             q.put({"done": True, "result": work(q.put).model_dump()})
+        except JobCancelled:
+            log.info("%s: cancelled", what)
+            q.put({"done": True, "error": Cancelled("스트리밍 중 취소됨").payload()["error"]})
+        except JobTimeout:
+            log.info("%s: job timeout", what)
+            q.put({"done": True, "error": Timeout("스트리밍 중 제한 시간 초과").payload()["error"]})
         except AppError as e:
             log.warning("%s: %s %s (%s)", what, e.code, e.detail, e.msg_id)
             q.put({"done": True, "error": e.payload()["error"]})
@@ -110,40 +130,58 @@ def _stream_events(what: str, work):
             break
 
 
-@router.post("", response_model=UploadResponse, summary="IF-01 업로드 및 텍스트·OCR 추출")
+def run_upload_job(job_id: str) -> int:
+    """워커용 업로드 처리: 추출 → 저장 → 문서 연결. 문서 ID 를 돌려준다.
+    진행·취소·기한은 작업 레지스트리로 확인한다. 실패하면 잔해(원본·미리보기)를 지우고
+    AppError(JobCancelled/JobTimeout 포함)를 던진다 — 워커가 실패로 기록한다."""
+    from ..services import jobs as jobstore
+    job = jobstore._peek(job_id)
+    if job is None or job["document_id"] is not None:
+        raise JobCancelled(f"job {job_id} vanished before extract")
+    cfg = config.get()
+    ai, stored = job["ai"], Path(job["file_path"])
+    on_progress = lambda ev: _record_extract(job_id, ev)   # noqa: E731
+    try:
+        data = stored.read_bytes()
+        res = _store_upload(cfg, data, job["file_name"], job["kind"],
+                            extract.extract(data, job["kind"], ai, cfg,
+                                            image_ocr=job["image_ocr"], on_progress=on_progress),
+                            job["image_ocr"],
+                            content_hash=job.get("content_hash"), pre_stored=stored)
+    except Exception:
+        _discard_staged(stored, job.get("kind"))
+        raise
+    jobstore.link_document(job_id, res.document_id, res.file_name)
+    return res.document_id
+
+
+@router.post("", status_code=202, response_model=UploadAccepted, summary="IF-01 업로드 접수 (추출·요약은 워커가 순차 처리)")
 def upload(request: Request, file: UploadFile = File(...),
            image_ocr: bool | None = Form(None, description="글자가 있는 쪽의 그림(그래프·캡처)도 읽기. 생략하면 설정 기본값(켬) — false 로 문서마다 끌 수 있음"),
-           stream: bool = Query(False, description="1 이면 진행 상황을 NDJSON 줄로 보내고 마지막 줄에 결과 (화면 진행 막대용)")):
+           mode: str = Form("default", description="요약 방식 (기본·구간별). 접수 때 확정하고, 추출 완료 후 이 방식으로 바로 요약까지 간다")):
     cfg = config.get()
     data = file.file.read()
     name = Path(file.filename or "upload").name
-    kind = extract.validate(data, name, cfg)                  # 형식·크기 오류는 스트리밍 전에 일반 오류 응답으로
+    kind = extract.validate(data, name, cfg)                  # 형식·크기 오류는 접수 전에 일반 오류 응답으로
+    if mode not in ("default", "sections"):
+        raise AppError(f"지원하지 않는 요약 방식: {mode}", message="요약 방식을 확인해 주세요.")
     from ..services import jobs as jobstore
-    tracked = jobstore.create_upload_job(name, _ai(request))  # 알약용: 서버 등록은 요청 도착 즉시
-    tracked_id = tracked["job_id"]
-    jobstore.wait_extract_turn(tracked_id)                     # 추출은 한 번에 하나씩 (FIFO)
-    ai = _ai(request)
-
-    def work(progress=None) -> UploadResponse:
-        """추출 → 저장. 진행은 작업 레지스트리(알약)에 기록하고, 스트리밍이면 화면에도 보낸다.
-        끝나면 작업에 문서를 연결하고, 실패하면 작업을 실패로 표시한다 (다음 업로드의 추출 차례가 풀리도록)."""
-        on_progress = _track_extract(tracked_id, progress) if progress else (lambda ev: _record_extract(tracked_id, ev))
+    content_hash = _content_hash(data)   # 동일 내용 식별용 ID (프론트의 진행중 매칭용 — 서버는 항상 따로 저장)
+    up_dir = config.resolve(cfg.get("storage", {}).get("data_dir", "data")) / "uploads"
+    up_dir.mkdir(parents=True, exist_ok=True)
+    stored = up_dir / f"{uuid.uuid4().hex}{Path(name).suffix.lower()}"
+    try:
+        stored.write_bytes(data)                              # 원본은 접수 때 바로 보관 (추출은 워커가 읽음)
+    except OSError:
         try:
-            res = _store_upload(cfg, data, name, kind,
-                                extract.extract(data, kind, ai, cfg, image_ocr=image_ocr, on_progress=on_progress), image_ocr)
-        except AppError as e:
-            jobstore.fail_job(tracked_id, e.payload()["error"])
-            raise
-        except Exception as e:                                 # 공용 500 핸들러(스트리밍이면 _stream_events)가 로그·응답 처리
-            jobstore.fail_job(tracked_id, {"code": "INTERNAL", "msg_id": None,
-                                           "message": "서버 내부 오류가 발생했습니다.", "detail": str(e)[:300]})
-            raise
-        jobstore.link_document(tracked_id, res.document_id, res.file_name)
-        return res
-
-    if stream:
-        return StreamingResponse(_stream_events(f"upload {name!r}", work), media_type="application/x-ndjson")
-    return work()
+            stored.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+    tracked = jobstore.create_upload_job(name, _ai(request), content_hash=content_hash, mode=mode,
+                                         file_path=str(stored), kind=kind, image_ocr=image_ocr)
+    log.info("upload accepted job=%s file=%r bytes=%d mode=%s", tracked["job_id"], name, len(data), mode)
+    return UploadAccepted(job_id=tracked["job_id"], file_name=name)
 
 
 # ------------------------------------------------------------------ IF-02
@@ -162,19 +200,30 @@ def summarize_document(doc_id: int, request: Request, body: SummaryRequest | Non
 
 def _summarize(doc_id: int, ai, cfg: dict, body: SummaryRequest, on_progress=None) -> SummaryResponse:
     """한 번에 한 파일: 파이프라인을 점유하고 통째로 처리 (변환·인식·OCR·임베딩·요약 직렬, D24).
-    스트리밍(?stream=1)이면 이 함수가 스트림 스레드에서 돈다."""
+    스트리밍(?stream=1)이면 이 함수가 스트림 스레드에서 돈다.
+    작업 기록이 없는 직접 호출도 전체 기한(jobs.timeout_s)을 넘기면 중단한다."""
     from ..services import jobs as jobstore
-    jobstore.wait_acquire_pipeline()
+    timeout_s = jobstore.job_timeout_s(cfg)
+    t0 = time.time()                                      # 직접 호출은 기록이 없어 진입부터 하나만 잰다
+    jobstore.wait_acquire_pipeline(timeout_s=timeout_s)
+
+    def _guard(ev) -> None:
+        if time.time() - t0 > timeout_s:
+            raise JobTimeout(f"direct summary {doc_id} exceeded job timeout ({timeout_s:.0f}s)")
+        if on_progress is not None:
+            on_progress(ev)
     try:
         llm = normalize_llm(body.llm)
         pages = db.get_pages(doc_id)
-        summary, keywords, model, took = summarize.summarize(pages, llm, ai, cfg, mode=body.mode, on_progress=on_progress)
+        summary, keywords, model, took = summarize.summarize(pages, llm, ai, cfg, mode=body.mode, on_progress=_guard)
         db.save_summary(doc_id, summary, keywords, llm, model, round(took, 2))
         search.index_safely(doc_id, ai, cfg)   # 임베딩 색인도 점유 안에서 (다음 파일과 겹치지 않게)
         log.info("summary document=%s llm=%s mode=%s sections=%d model=%s keywords=%d elapsed=%.2fs",
                  doc_id, llm, body.mode, len(summary["sections"]), model, len(keywords), took)
         return SummaryResponse(document_id=doc_id, summary=summary, keywords=keywords, llm=llm, llm_model=model,
                                elapsed_s=round(took, 2))
+    except JobTimeout:
+        raise Timeout(f"요약 제한 시간({timeout_s:.0f}s) 초과")
     finally:
         jobstore.release_pipeline()
 

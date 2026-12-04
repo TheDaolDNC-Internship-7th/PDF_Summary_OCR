@@ -8,7 +8,7 @@ from app.routers import documents
 
 @pytest.mark.parametrize("converted", [None, b"preview"])
 def test_database_failure_removes_upload_files(tmp_path, monkeypatch, converted):
-    def fail(*args):
+    def fail(*args, **kwargs):
         raise RuntimeError("database unavailable")
 
     monkeypatch.setattr(documents.db, "create_document", fail)
