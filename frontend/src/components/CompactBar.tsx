@@ -7,6 +7,8 @@ import { SegToggle } from './SegToggle'
 
 interface Props {
   file: File | null
+  /** 표시용 파일명 (원본 기준). file이 없을 때(서버 원본 미리보기 중)에도 칩을 보여준다 */
+  fileName?: string | null
   accept: string
   busy: boolean
   canSubmit: boolean
@@ -38,10 +40,10 @@ export function CompactBar(p: Props) {
         onDragLeave={() => setDrag(false)}
         onDrop={onDrop}
       >
-        {p.file ? (
-          <span className="compact-file" title={p.file.name}>
-            <span className="compact-name">{p.file.name}</span>
-            <span className="muted small">{formatSize(p.file.size)}</span>
+        {(p.file || p.fileName) ? (
+          <span className="compact-file" title={p.fileName ?? p.file?.name}>
+            <span className="compact-name">{p.fileName ?? p.file?.name}</span>
+            {p.file && <span className="muted small">{formatSize(p.file.size)}</span>}
           </span>
         ) : (
           <span className="compact-file muted small">{p.loading ? '문서 불러오는 중…' : '파일을 먼저 선택하세요'}</span>

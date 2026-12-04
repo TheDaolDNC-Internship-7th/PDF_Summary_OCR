@@ -274,8 +274,11 @@ documents 1─1..N pages · 1─0..2 summaries(방식마다 1건, 같은 방식�
 - 추가: `POST /api/jobs`(등록 후 즉시 반환) → 메모리 FIFO + 단일 워커가 `summarize()` 순차 실행 → `GET /api/jobs`(디버그·확인용),
   `GET /api/jobs/{id}`, `GET /api/documents/{id}/active-job`(이어보기).
 - 실시간은 WS 우선·폴링 뼈대: `WS /api/ws/jobs`에 백엔드 직결(프록시 우회, 0.5초 간격·변경 시 전송, `watch: all`).
-  헤더 알약·이어보기·완료 대기는 WS 스냅샷으로 받되, WS 무응답 3초 이상이면 `GET /api/jobs` 2초 폴링이 메꾼다 (일부 브라우저에서 WS가 안 붙는 문제 대응).
-- 업로드도 작업이다: IF-01 시작 시 `uploading` 작업 등록(모드는 접수 때 확정) → 추출 진행률을 기록(`extracting`) →
+  헤더 알약·이어보기·완료 대기는 WS 단일 수신이다 (폴링 폴백 없음 — WS가 안 붙는 환경은 지원하지 않음).
+- 전송과 처리는 분리된다: 파일 선택 시 `POST /api/documents/stage` 로 바이트만 적재하고
+  upload UUID를 받아둔다 (작업 미등록 — 워커 큐에 안 들어감). 시작하기는 `POST /api/documents/process`
+  로 처리만 트리거한다 (모드는 이때 확정). 적재 실패·만료 시 시작하기가 직접 올리기로 폴백한다 (`POST /api/documents`).
+- 업로드도 작업이다: 처리 시작 시 `uploading` 작업 등록(모드는 처리 트리거 때 확정) → 추출 진행률을 기록(`extracting`) →
   끝나면 문서 연결과 동시에 같은 레코드로 요약 큐에 자동 등록(`queued`, 별도 adopt 호출 없음 — 단일 레코드).
   이미 돌고 있는 같은 문서·방식이 있으면 그걸 재사용한다 (중복 요약 방지).
   추출은 한 번에 하나씩만 돌린다 (뒤에 온 업로드는 `waiting`).

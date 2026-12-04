@@ -21,7 +21,10 @@ from pathlib import Path
 
 log = logging.getLogger("pdfbrief.office_install")
 
-INSTALL_TIMEOUT_S = 1200          # LibreOffice는 수백 MB — 넉넉히
+from .policy import APT_UPDATE_TIMEOUT_S
+from .policy import LIBREOFFICE_INSTALL_TIMEOUT_S as _INSTALL_TIMEOUT_S
+
+INSTALL_TIMEOUT_S = _INSTALL_TIMEOUT_S  # 하위 호환 별칭 — 실제 기본값은 app.policy 가 소유
 MAC_APP_BIN = "/Applications/LibreOffice.app/Contents/MacOS/soffice"
 
 
@@ -100,7 +103,7 @@ def _install_linux(timeout_s: int) -> tuple[bool, str]:
     if not root:
         prefix = ["sudo", "-n"]                   # 비밀번호 물으면 즉시 실패 (서버 시작이 멈추지 않게)
     if mgr == "apt-get" and root:
-        _run(["apt-get", "update"], min(timeout_s, 300))
+        _run(["apt-get", "update"], min(timeout_s, APT_UPDATE_TIMEOUT_S))
     ok, err = _run([*prefix, mgr, *args], timeout_s)
     if ok:
         return True, ""

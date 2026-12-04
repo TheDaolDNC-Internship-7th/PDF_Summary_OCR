@@ -54,7 +54,7 @@ function ZoomButton({ onClick }: { onClick: () => void }) {
   )
 }
 
-export function PdfPreview({ request, file, onInfo, overlayPages, onBlockHover, onBlockClick }: {
+export function PdfPreview({ request, file, onInfo, overlayPages, onBlockHover, onBlockClick, convertedPreview }: {
   request?: { status: 'idle' | 'loading' } | { status: 'error'; message: string }
   file: File | null
   onInfo?: (i: { pages: number; needsOcr: boolean }) => void
@@ -63,7 +63,12 @@ export function PdfPreview({ request, file, onInfo, overlayPages, onBlockHover, 
   /** 둘 다 없으면 블록은 표시만 하고 누를 수 없다 (원문과 이을 결과가 없을 때) */
   onBlockHover?: (block: BlockRef | null) => void
   onBlockClick?: (block: BlockRef) => void
+  /** 변환된 PDF 미리보기면 true — 파일명은 원본 그대로이므로 확장자로 판단하지 않는다 */
+  convertedPreview?: boolean
 }) {
+  // 변환본은 바이트가 PDF 라서 바로 그린다. 파일명(원본 유지)으로는 판단하지 않는다
+  const officeKind = !convertedPreview && file != null && (isHwp(file) || isOffice(file))
+  const pdfKind = !!convertedPreview || (file != null && isPdf(file))
   const [showBlocks, setShowBlocks] = useState(true)
   // 마우스와 키보드 초점을 따로 기억해, 한쪽이 빠져도 다른 쪽이 가리키는 블록은 계속 강조한다
   const [mouseBlock, setMouseBlock] = useState<BlockRef | null>(null)
@@ -128,11 +133,11 @@ export function PdfPreview({ request, file, onInfo, overlayPages, onBlockHover, 
   useEffect(() => {
     let alive = true
     if (!file) return
-    if (isHwp(file) || isOffice(file)) {                  // 업로드 전에는 그릴 수 없음 → 변환 후 App 이 PDF 로 바꿔 넘김
+    if (officeKind) {                  // 업로드 전에는 그릴 수 없음 → 변환 후 App 이 PDF 로 바꿔 넘김
       onInfo?.({ pages: 1, needsOcr: false })
       return
     }
-    if (!isPdf(file)) {
+    if (!pdfKind) {
       onInfo?.({ pages: 1, needsOcr: true })            // 이미지는 항상 OCR
       if (isPreviewableImage(file)) {
         const url = URL.createObjectURL(file)
@@ -161,8 +166,8 @@ export function PdfPreview({ request, file, onInfo, overlayPages, onBlockHover, 
   if (request?.status === 'loading') return <div className="preview empty" role="status">원본 파일 불러오는 중…</div>
   if (!file) return <div className="preview empty">PDF 미리보기</div>
   if (error) return <div className="preview empty">{error}</div>
-  if (isHwp(file) || isOffice(file)) {
-    const office = isOffice(file)
+  if (officeKind) {
+    const office = file != null && isOffice(file)
     return (
       <div className="preview empty hwp-wait">
         <div>
@@ -174,7 +179,7 @@ export function PdfPreview({ request, file, onInfo, overlayPages, onBlockHover, 
     )
   }
 
-  if (!isPdf(file)) {
+  if (!pdfKind) {
     return (
       <div className="preview" onMouseLeave={() => setMouseBlock(null)}>
         {imgUrl ? (

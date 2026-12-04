@@ -3,7 +3,7 @@
 import { Fragment, useLayoutEffect, useRef, useState } from 'react'
 import type { JobInfo, SummaryMode } from '../api/types'
 import { INDEX_TAG, MODE_LABEL, MSG } from '../messages'
-import { shortTime } from '../lib/format'
+import { jobTime, shortTime } from '../lib/format'
 import { isPillJob, jobBadge, waitList } from '../lib/jobs'
 import { listRowKey, type ListRow } from '../lib/list'
 import type { SearchMode } from '../lib/seg'
@@ -35,16 +35,6 @@ interface Props {
   onClear: () => void
   bulkDeleting: boolean
   onRemoveSelected: (rows: ListRow[]) => void
-}
-
-/** 작업 생성 시각(초) → 'MM-DD HH:MM' (목록의 업로드 시각과 같은 모양) */
-function jobTime(createdAt: number): string {
-  const d = new Date(createdAt * 1000)
-  const mm = String(d.getMonth() + 1).padStart(2, '0')
-  const dd = String(d.getDate()).padStart(2, '0')
-  const hh = String(d.getHours()).padStart(2, '0')
-  const mi = String(d.getMinutes()).padStart(2, '0')
-  return `${mm}-${dd} ${hh}:${mi}`
 }
 
 /** 표에 그릴 한 줄: 작업중 행 + 서버 행을 서버와 같은 순서(최근 활동순)로 섞는다 */

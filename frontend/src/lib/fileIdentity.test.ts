@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { JobInfo } from '../api/types'
-import { findDuplicateJob, findInflightUpload, findWaitingReservation, hasWaitingReservation, sha256Hex } from './fileIdentity'
+import { findDuplicateJob, findInflightUpload, findWaitingReservation, hasWaitingReservation, identityHash, lookupInflightUpload, sha256Hex, trackInflightUpload } from './fileIdentity'
 
 const j = (over: Partial<JobInfo> = {}): JobInfo => ({
   job_id: 'a', document_id: 1, file_name: 'r.pdf', content_hash: null, mode: 'default', llm: 'local',
@@ -76,5 +76,83 @@ describe('hasWaitingReservation (연타 중복 pre-link 방지)', () => {
     expect(hasWaitingReservation([waiting({ status: 'running' })], 'h', 'sections')).toBe(false)
     expect(hasWaitingReservation([waiting()], '', 'sections')).toBe(false)
     expect(hasWaitingReservation([], 'h', 'sections')).toBe(false)
+  })
+})
+
+describe('identityHash (원본 기준 — 변환본 바이트 해시 금지)', () => {
+  const doc = (over: object = {}) =>
+    ({ document_id: 5, content_hash: 'h-doc', ...over } as unknown as import('../api/types').DocumentDetail)
+  const converted = new File(['converted-bytes'], 'r.pdf', { type: 'application/pdf' })
+
+  it('미리보기가 서버 원본이면 라이브 작업의 원본 해시를 쓴다 (변환본을 해시하지 않음)', async () => {
+    const live = [j({ job_id: 'u', document_id: 5, status: 'extracting', content_hash: 'h-doc' })]
+    expect(await identityHash(converted, 5, live, null)).toBe('h-doc')
+  })
+
+  it('라이브가 없으면 저장 결과의 원본 해시를 쓴다', async () => {
+    expect(await identityHash(converted, 5, [], doc())).toBe('h-doc')
+  })
+
+  it('문서 ID가 다르면 저장 결과를 쓰지 않고 null', async () => {
+    expect(await identityHash(converted, 6, [], doc())).toBeNull()
+  })
+
+  it('원본 해시를 모르면 변환본을 해시하지 않고 null', async () => {
+    expect(await identityHash(converted, 5, [], null)).toBeNull()
+  })
+
+  it('고른 로컬 파일은 그 바이트를 해시한다', async () => {
+    expect(await identityHash(new File(['abc'], 'a.pdf'), null, [], null)).toBe(
+      'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad')
+  })
+
+  it('파일도 문서도 없으면 null', async () => {
+    expect(await identityHash(null, null, [], null)).toBeNull()
+  })
+})
+
+describe('inflight upload 추적 (서버 발급 job_id 전파)', () => {
+  const live = (over: Partial<JobInfo> = {}): JobInfo[] => [j({ job_id: 'u1', status: 'uploading', ...over })]
+
+  it('스냅샷에 있으면 그 작업으로 따라간다', () => {
+    const m = new Map()
+    trackInflightUpload(m, 'h', { jobId: 'u1', mode: 'default', since: Date.now() })
+    const got = lookupInflightUpload(m, 'h', live(), 'default')
+    expect(got).toEqual({ kind: 'follow', job: live()[0] })
+  })
+
+  it('스냅샷 전이면 ID로 바로 따라간다', () => {
+    const m = new Map()
+    trackInflightUpload(m, 'h', { jobId: 'u9', mode: 'default', since: Date.now() })
+    expect(lookupInflightUpload(m, 'h', [], 'default')).toEqual({ kind: 'track', jobId: 'u9' })
+  })
+
+  it('끝난 작업은 정리하고 null (재시작은 별개 등록)', () => {
+    const m = new Map()
+    trackInflightUpload(m, 'h', { jobId: 'u1', mode: 'default', since: Date.now() })
+    expect(lookupInflightUpload(m, 'h', live({ job_id: 'u1', status: 'done' }), 'default')).toBeNull()
+    expect(m.has('h')).toBe(false)
+  })
+
+  it('기한이 지난 기록은 버린다', () => {
+    const m = new Map()
+    trackInflightUpload(m, 'h', { jobId: 'u1', mode: 'default', since: Date.now() - 20 * 60 * 1000 })
+    expect(lookupInflightUpload(m, 'h', [], 'default')).toBeNull()
+    expect(m.has('h')).toBe(false)
+  })
+
+  it('상한을 넘으면 오래된 것부터 버린다', () => {
+    const m = new Map()
+    for (let i = 0; i < 30; i++) trackInflightUpload(m, `h${i}`, { jobId: `u${i}`, mode: 'default', since: Date.now() })
+    expect(m.size).toBeLessThanOrEqual(24)
+    expect(m.has('h0')).toBe(false)
+    expect(m.has('h29')).toBe(true)
+  })
+
+  it('다른 방식 요청은 막지 않고 null (구간별은 대기열 경로로)', () => {
+    const m = new Map()
+    trackInflightUpload(m, 'h', { jobId: 'u1', mode: 'default', since: Date.now() })
+    expect(lookupInflightUpload(m, 'h', live(), 'sections')).toBeNull()
+    expect(m.has('h')).toBe(true)
   })
 })

@@ -6,6 +6,15 @@ export interface UploadAccepted {            // IF-01 접수 (202): 추출·요�
   file_name: string
 }
 
+/** 전송 적재 (201): 바이트만 보관, 작업 미등록. 시작하기가 process 로 처리만 트리거한다 */
+export interface StageAccepted {
+  upload_id: string
+  file_name: string
+  content_hash: string
+  kind: string
+  size: number
+}
+
 export interface KeyPoint { title: string; description: string }
 /** 요약 방식: default = 전체 요약 1개 (기존) · sections = 내용 구간별 요약 + 전체 요약 */
 export type SummaryMode = 'default' | 'sections'
@@ -34,6 +43,7 @@ export interface PageText { page_no: number; text: string; source: 'text_layer' 
 export interface DocumentDetail {            // IF-04
   document_id: number
   file_name: string
+  content_hash: string | null              // 업로드 원본 바이트 SHA-256 (기록용 — 판정에 쓰지 않음)
   file_size: number
   file_type: string            // pdf | image | hwp | office
   page_count: number

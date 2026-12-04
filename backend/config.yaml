@@ -23,6 +23,10 @@ jobs:
   # 대기 중엔 기한이 닳지 않는다 — 오래 기다린 작업이 시작하자마자 잘리는 걸 막는다.
   # 프론트 타이머가 아니라 서버가 기한의 주인이다: 넘기면 서버가 스스로 중단하고 실패(TIMEOUT)로 닫는다.
   # 프론트는 /api/config 의 job_timeout_s 로 같은 값을 따라간다 (여유 60초 + UI 테스트 오버라이드).
+  stuck_timeout_s: 900       # 진행 알림 없는 실행 단계의 멈춤 감지 (초, 15분). 넘기면 TIMEOUT 으로 닫고 다음 작업으로.
+  # 단일 단계 최장(요약 1회 호출 600초)보다 길게 잡아 정상 작업을 오탐하지 않는다. 대기(queued/waiting)는 잴 것도 없이 False.
+  supervisor_interval_s: 30  # 멈춤 감시·워커 재시작 루프 간격 (초). 기본값은 backend/app/policy.py
+  table_worker_timeout_s: 60  # 선 표 탐색 격리 프로세스 제한 (초). 기본값은 backend/app/policy.py
 
 upload:
   max_mb: 20                 # FR-01 최대 크기

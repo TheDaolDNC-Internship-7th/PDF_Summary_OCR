@@ -64,6 +64,7 @@ def installed_families() -> dict[str, tuple[Path, ...]]:
             try:
                 family = ImageFont.truetype(str(p), 10).getname()[0]
             except Exception:                      # 읽을 수 없는 글꼴 파일은 건너뜀
+                log.debug("unreadable font skipped: %s", p, exc_info=True)
                 continue
             if family:
                 names.setdefault(_key(family), []).append(p)

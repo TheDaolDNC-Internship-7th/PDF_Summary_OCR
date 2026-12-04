@@ -20,6 +20,20 @@ class UploadAccepted(BaseModel):                 # IF-01 접수 응답 (202): �
     file_name: str
 
 
+class StageAccepted(BaseModel):                  # 전송 적재 응답 (201): 바이트만 보관, 작업 미등록
+    upload_id: str                               # process(처리 시작) 때 쓰는 전송 UUID
+    file_name: str
+    content_hash: str                            # 업로드 바이트 SHA-256 (서버 계산 — authoritative)
+    kind: str                                    # pdf | image | hwp | office
+    size: int
+
+
+class ProcessRequest(BaseModel):                 # 적재된 전송의 처리 시작
+    upload_id: str
+    mode: SummaryMode = "default"
+    image_ocr: bool | None = None                # 생략하면 서버 기본값
+
+
 SummaryMode = Literal["default", "sections"]
 
 
@@ -89,6 +103,7 @@ class DocumentInfo(BaseModel):
     ocr_used: bool
     ocr_model: str | None
     created_at: str
+    content_hash: str | None = None   # 업로드 원본 바이트 SHA-256 (기록용 — 판정에 쓰지 않음, UUID 통일)
 
 
 class DocumentDetail(DocumentInfo):              # IF-04
@@ -131,8 +146,8 @@ class ListResponse(BaseModel):                   # IF-03
 
 
 class JobCreate(BaseModel):                      # 요약 작업 등록
-    document_id: int | None = None               # 둘 중 하나 필수: 문서 바로 등록
-    upload_job_id: str | None = None             # 또는 업로드 작업 ID: 문서 나오기 전 미리 대기열에 등록
+    document_id: int | None = None             # 둘 중 하나 필수: 문서 바로 등록
+    upload_job_id: str | None = None           # 또는 업로드 작업 UUID: 문서 나오기 전 미리 대기열에 등록
     mode: SummaryMode = "default"
     llm: Literal["local", "ollama"] = "local"
 
@@ -140,8 +155,8 @@ class JobCreate(BaseModel):                      # 요약 작업 등록
 class JobInfo(BaseModel):
     job_id: str
     document_id: int | None = None       # 추출 전(업로드·추출중)에는 아직 없음
-    file_name: str                         # 표시용. 동일 여부 판정은 content_hash 로만 한다.
-    content_hash: str | None = None        # 업로드 바이트 SHA-256 (중복 등록 방지용 ID)
+    file_name: str                         # 표시용 (식별에 쓰지 않음)
+    content_hash: str | None = None        # 업로드 바이트 SHA-256 (기록용 — 판정에 쓰지 않음, UUID 통일)
     mode: SummaryMode = "default"
     llm: str = "local"
     status: Literal["uploading", "extracting", "waiting", "extracted", "queued", "running", "done", "failed"] = "queued"

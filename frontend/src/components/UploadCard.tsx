@@ -9,6 +9,8 @@ import { SegToggle } from './SegToggle'
 
 interface Props {
   file: File | null
+  /** 표시용 파일명 (원본 기준). file이 없을 때(서버 원본 미리보기 중)에도 칩을 보여준다 */
+  fileName?: string | null
   fileError: string | null
   accept: string[]
   maxMb: number
@@ -103,11 +105,11 @@ export function UploadCard(p: Props) {
           <span className="dropzone-title">클릭 &amp; 드래그 드랍 하여 시작하기</span>
           <span className="dropzone-hint">{acceptHint(p.accept)} · 최대 {p.maxMb}MB</span>
           {p.fileError && <span className="dropzone-error" role="alert">{p.fileError}</span>}
-          {p.file && (
+          {(p.file || p.fileName) && (
             <div className="upload-ready" onClick={(e) => e.stopPropagation()}>
-              <div className="file-info" title={p.file.name}>
-                <span className="file-name">{p.file.name}</span>
-                <span className="muted small">{formatSize(p.file.size)}</span>
+              <div className="file-info" title={p.fileName ?? p.file?.name}>
+                <span className="file-name">{p.fileName ?? p.file?.name}</span>
+                {p.file && <span className="muted small">{formatSize(p.file.size)}</span>}
                 <button type="button" className="btn sm" onClick={() => open()}
                   title={p.busy ? '다른 파일 올리기 (진행 중인 작업은 계속됩니다)' : '다른 파일로 바꾸기'}>변경하기</button>
               </div>

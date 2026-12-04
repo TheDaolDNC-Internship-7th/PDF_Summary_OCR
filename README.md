@@ -208,6 +208,7 @@ $env:PDFBRIEF_FAKE_AI="1"; uv run python -m app   # Windows PowerShell
 | ID | 메서드 · 경로 | 설명 |
 |---|---|---|
 | IF-01 | `POST /api/documents` | 업로드 + 텍스트/OCR 추출 (file: multipart, `image_ocr`: 그림 속 글자도 읽기 — 생략하면 켬, `false` 로 끔). `?stream=1` 이면 진행을 NDJSON 줄(`{"page","pages","step"}`)로 보내고 마지막 줄 `{"done": true, "result" \| "error"}` |
+| — | `POST /api/documents/stage` · `POST /api/documents/process` · `DELETE /api/documents/stage/{id}` | 전송·처리 분리: 선택 시 바이트만 적재(201, 작업 미등록) → 시작 시 처리만 트리거(202, 모드 이때 확정). 적재 취소·만료 스윕 포함 |
 | IF-02 | `POST /api/documents/{id}/summary` | 키워드 분류 + 요약 (`{"llm": "local", "mode": "default" \| "sections"}`, 로컬 모델만 — `ollama` 는 `local` 과 같음, `mode` 생략 시 default). `?stream=1` 이면 단계(`note`·`section`·`final`, 최종 단계는 생성 중 조각 `delta`)를 NDJSON 으로. 화면은 아래 작업 큐를 씀 |
 | — | `POST /api/jobs` · `GET /api/jobs` · `GET /api/jobs/{id}` · `GET /api/documents/{id}/active-job` · `WS /api/ws/jobs` | 요약 작업 큐 (한 번에 한 파일, FIFO) — 등록·목록·상태·이어보기, WS 로 실시간 (진행 `progress.step/page/pages/title/draft`). WS 는 백엔드 `:8000` 에 직접 연결 |
 | IF-03 | `GET /api/documents?q=&page=` | 문서 목록·검색 (10건 단위, 행 = 요약 결과 · `mode`·`result_count`·`doc_modes`, 같은 업로드끼리 붙여 정렬) |

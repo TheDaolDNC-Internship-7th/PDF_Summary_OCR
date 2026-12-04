@@ -21,7 +21,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from psycopg_pool import PoolTimeout
 
-from . import config, db
+from . import config, db, policy
 from .errors import AppError, DBError
 from .libre_office_install import ensure as ensure_office
 from .routers import documents, jobs, search
@@ -40,6 +40,8 @@ class _PollAccessFilter(logging.Filter):
     uvicorn 0.54 형식 '%s - "%s %s HTTP/%s" %d' = (client, method, path, version, status)."""
 
     def filter(self, record: logging.LogRecord) -> bool:
+        # 로깅 필터 안에서는 절대 로그를 남기지 않는다 (재귀 호출 위험) —
+        # 그래서 blind 가 아니라 형태가 깨진 access 레코드만 걸러내는 좁은 except 다.
         try:
             args = record.args
             if isinstance(args, tuple) and len(args) >= 5:
@@ -47,7 +49,7 @@ class _PollAccessFilter(logging.Filter):
                 if (method == "GET" and isinstance(status, int) and status < 400
                         and isinstance(path, str) and _POLL_PATH_RE.match(path.split("?", 1)[0])):
                     return False
-        except Exception:
+        except (TypeError, IndexError, AttributeError):
             pass
         return True
 
@@ -155,8 +157,8 @@ def create_app(cfg: dict | None = None, ai: ai_service.AIService | None = None) 
         return {
             "max_upload_mb": c.get("upload", {}).get("max_mb", 20),
             "allowed_exts": c.get("upload", {}).get("allowed_exts", []),
-            "ai_timeout_s": c.get("ai", {}).get("timeout_s", 600),
-            "job_timeout_s": (c.get("jobs", {}) or {}).get("timeout_s", 7200),   # 작업 전체 기한 (서버 소유, 프론트는 여유를 두고 따름)
+            "ai_timeout_s": c.get("ai", {}).get("timeout_s", policy.AI_TIMEOUT_S),
+            "job_timeout_s": (c.get("jobs", {}) or {}).get("timeout_s", policy.JOB_TIMEOUT_S),   # 작업 전체 기한 (서버 소유, 프론트는 여유를 두고 따름)
             "page_size": c.get("search", {}).get("page_size", 10),
             "max_pages": c.get("extract", {}).get("max_pages", 300),
             "image_ocr_default": bool((c.get("extract", {}).get("image_ocr") or {}).get("enabled", True)),

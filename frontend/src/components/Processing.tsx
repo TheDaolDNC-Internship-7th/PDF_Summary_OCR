@@ -2,6 +2,7 @@
 import { useEffect, useState } from 'react'
 import type { ApiError } from '../api/client'
 import type { SummaryMode } from '../api/types'
+import { MODE_LABEL } from '../messages'
 import { partialSummary } from '../lib/draft'
 import type { ExtractProgress } from '../lib/progress'
 
@@ -44,10 +45,11 @@ export function summaryLabel(summaryMode: SummaryMode, jobNote: string, waitingN
 }
 
 /** progress: 추출·요약 단계 (IF-01/02 ?stream=1 또는 작업 큐 WS), draft: 생성 중인 최종 요약 JSON,
- *  jobNote: 단계 문구 뒤에 붙일 말 (구간 제목 등), waitingNote: 차례를 기다리는 요약 작업이면 대기 문구 */
-export function Processing({ stage, uploadPct, extractKind, startedAt, progress, draft, summaryMode = 'default', jobNote = '', waitingNote }: {
+ *  jobNote: 단계 문구 뒤에 붙일 말 (구간 제목 등), waitingNote: 차례를 기다리는 요약 작업이면 대기 문구,
+ *  fileName: 작업중 파일 표시 (화면을 이동해도 어떤 파일인지 잊지 않게) */
+export function Processing({ stage, uploadPct, extractKind, startedAt, progress, draft, summaryMode = 'default', jobNote = '', waitingNote, fileName }: {
   stage: Stage; uploadPct: number; extractKind: ExtractKind; startedAt: number; progress?: ExtractProgress
-  draft?: string; summaryMode?: SummaryMode; jobNote?: string; waitingNote?: string
+  draft?: string; summaryMode?: SummaryMode; jobNote?: string; waitingNote?: string; fileName?: string
 }) {
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
@@ -69,6 +71,8 @@ export function Processing({ stage, uploadPct, extractKind, startedAt, progress,
   return (
     <div className="state-box" role="status" aria-live="polite">
       <div className="spinner" />
+      <div className="muted small">[{MODE_LABEL[summaryMode]}]</div>
+      {fileName && <div className="muted small" title={fileName}>{fileName}</div>}
       <div className="state-title">{label}</div>
       {live?.pct != null && (
         <div className="progress-track" aria-hidden="true"><div className="progress-fill" style={{ width: `${live.pct}%` }} /></div>

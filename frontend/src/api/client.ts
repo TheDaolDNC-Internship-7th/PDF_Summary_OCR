@@ -1,9 +1,10 @@
 // Axios 공통 인스턴스 + API 함수. 오류 응답은 여기 한 곳에서 화면 메시지(MSG)로 바꾼다 (화면 정의서 4장).
 import axios, { AxiosError } from 'axios'
 import { MSG, type MsgId } from '../messages'
+import { POLICY } from '../lib/policy'
 import type {
   ClientConfig, DeleteResponse, DocumentDetail, JobInfo, JobListResponse, ListResponse, ReindexResponse, SimilarResponse,
-  SummaryMode, UploadAccepted,
+  StageAccepted, SummaryMode, UploadAccepted,
 } from './types'
 
 export const http = axios.create({ baseURL: '/api' })
@@ -74,30 +75,47 @@ export const api = {
     return call<UploadAccepted>(http.post('/documents', form, { timeout: opts.timeoutMs, signal: opts.signal, onUploadProgress }), 'MSG-03')
   },
 
-  /** 요약 작업 큐 (재요약·방식 변경용). 등록 후 즉시 반환, WS/poll 로 완료를 본다.
-   *  upload_job_id 를 주면 문서 나오기 전 미리 대기열에 올린다 (추출 끝나면 자동 시작) */
+  /** 전송 적재: 파일 선택 시점에 바이트만 먼저 올린다 (작업 미등록 — 워커 큐에 안 들어감).
+   *  시작하기는 processStaged 로 처리만 트리거한다. 전송과 워커 큐의 완전 분리. */
+  stage: (file: File, opts: { timeoutMs?: number; signal?: AbortSignal } = {}) => {
+    const form = new FormData()
+    form.append('file', file)
+    return call<StageAccepted>(http.post('/documents/stage', form, { timeout: opts.timeoutMs, signal: opts.signal }), 'MSG-03')
+  },
+  /** 적재된 전송의 처리 시작 (202 즉시 반환). 추출·요약은 서버 워커가 순차 처리한다. */
+  processStaged: (uploadId: string, mode: SummaryMode) =>
+    call<UploadAccepted>(http.post('/documents/process', { upload_id: uploadId, mode },
+      { timeout: POLICY.apiTimeoutMs }), 'MSG-04'),
+  /** 적재된 전송 취소 (파일 다시 고르기·홈 이동 시 — 서버 파일까지 지움. 실패해도 무시) */
+  unstage: (uploadId: string) =>
+    call<{ cancelled: boolean }>(http.delete(`/documents/stage/${uploadId}`)),
+  /** 요약 작업 큐 (재요약·방식 변경용). 등록 후 즉시 반환, WS로 완료를 본다.
+   *  문서 확정 전이면 uploadJobId 로 미리 대기열에 올린다 (추출 중에도 알약 대기로 바로 보임 — 연결되면 요약 대기열로 풀림). */
   createJob: (opts: { documentId?: number; uploadJobId?: string; mode?: SummaryMode } = {}) =>
     call<JobInfo>(http.post('/jobs', {
       document_id: opts.documentId ?? null, upload_job_id: opts.uploadJobId ?? null,
       llm: 'local', mode: opts.mode ?? 'default',
-    }), 'MSG-04'),
+    }, { timeout: POLICY.apiTimeoutMs }), 'MSG-04'),
   /** 따라가기용 최종 요약 꼬리: since 이후 새 글자만. WS 0.5초·폴링 2초 뭉텅이를 메운다 */
   jobDraftTail: (jobId: string, since: number, opts: { timeoutMs?: number; signal?: AbortSignal } = {}) =>
     call<{ text: string; len: number; done: boolean }>(
       http.get(`/jobs/${jobId}/draft-tail`, { params: { since }, timeout: opts.timeoutMs, signal: opts.signal })),
   jobs: () => call<JobListResponse>(http.get('/jobs')),
-  job: (jobId: string) => call<JobInfo>(http.get(`/jobs/${jobId}`)),
+  job: (jobId: string) => call<JobInfo>(http.get(`/jobs/${jobId}`, { timeout: POLICY.apiTimeoutMs })),
   /** 작업 취소 (타임아웃 후 best-effort 호출 — 이미 끝났으면 cancelled=false) */
   cancelJob: (jobId: string) =>
     call<{ cancelled: boolean }>(http.delete(`/jobs/${jobId}`)),
-  activeJob: (docId: number) => call<JobInfo | null>(http.get(`/documents/${docId}/active-job`)),
+  /** 문서의 진행중 작업. mode 를 주면 그 방식만 본다 — 같은 문서의 다른 방식이 나란히 돌 때 남의 작업을 따라가 같은 화면을 보여주는 오염 방지 */
+  activeJob: (docId: number, mode?: SummaryMode | null) => call<JobInfo | null>(
+    http.get(`/documents/${docId}/active-job`, { params: { mode: mode ?? undefined }, timeout: POLICY.apiTimeoutMs })),
 
   /** IF-03 문서 목록·검색 */
   list: (q: string, page: number) => call<ListResponse>(http.get('/documents', { params: { q: q || undefined, page } })),
 
   /** IF-04 문서 상세. mode 를 주면 그 방식의 요약 결과 (없거나 생략하면 가장 최근 결과) */
   detail: (id: number, mode?: SummaryMode | null) =>
-    call<DocumentDetail>(http.get(`/documents/${id}`, { params: { mode: mode ?? undefined } })),
+    call<DocumentDetail>(http.get(`/documents/${id}`,
+      { params: { mode: mode ?? undefined }, timeout: POLICY.apiTimeoutMs })),
 
   /** 요약 결과 삭제. mode 가 없으면 문서 전체. 마지막 결과면 서버가 업로드 파일·원문까지 지운다 */
   remove: (id: number, mode?: SummaryMode | null) =>
@@ -105,7 +123,8 @@ export const api = {
 
   /** 저장된 원본 파일 (미리보기용) */
   original: async (id: number, name: string): Promise<File> => {
-    const blob = await call<Blob>(http.get(`/documents/${id}/file`, { responseType: 'blob' }))
+    const blob = await call<Blob>(http.get(`/documents/${id}/file`,
+      { responseType: 'blob', timeout: POLICY.apiTimeoutMs }))
     return new File([blob], name, { type: blob.type })
   },
 

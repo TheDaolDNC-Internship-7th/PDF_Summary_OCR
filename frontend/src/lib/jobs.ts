@@ -1,5 +1,5 @@
 // 작업 큐 순수 헬퍼 (테스트 가능 부분). 렌더는 JobPill 이, 구독은 useJobs 가 담당.
-import type { JobInfo, SummaryMode } from '../api/types'
+import type { JobInfo } from '../api/types'
 
 /** 알약에 띄우는 상태: 업로드·추출·대기·요약 실행중 (서버 확정분만) */
 export const isPillJob = (j: JobInfo) =>
@@ -25,20 +25,81 @@ export function waitIndex(jobs: JobInfo[], job: JobInfo): number {
 }
 
 /** 이어보기 대상 (요약 대기·실행중 + 문서 연결됨) */
-export const isFollowableJob = (j: JobInfo) =>
+export const isFollowableJob = (j: JobInfo): j is JobInfo & { document_id: number } =>
   (j.status === 'queued' || j.status === 'running') && j.document_id != null
 
-/** 문서의 진행중 작업 1건. mode 가 있으면 그 방식 우선, 없으면 가장 먼저 만든 것.
- *  같은 문서에 기본·구간별이 따로 돌 때 엉뚱한 쪽을 따라가는 걸 막는다. */
-export function findActiveJob(jobs: JobInfo[], document_id: number, mode?: SummaryMode | null): JobInfo | null {
-  const cands = jobs.filter((j) => isFollowableJob(j) && j.document_id === document_id)
-  if (cands.length === 0) return null
-  if (mode) {
-    const m = cands.find((j) => j.mode === mode)
-    if (m) return m
+/** 알약 항목의 부모 키: 연결된 문서가 부모다. 미연결 업로드는 아직 부모가 없어서
+ *  각자 따로 보인다 (같은 바이트라도 업로드마다 별개 작업 — 묶어버리면 구분이 안 됨). */
+export function jobParentKey(j: JobInfo): string {
+  if (j.document_id != null) return `doc:${j.document_id}`
+  return `job:${j.job_id}`
+}
+
+/** 부모 식별 토큰: 같은 바이트(내용 해시)면 같은 값이라 부모가 같다고 판단할 수 있다.
+ *  해시가 없으면 작업 ID로 (고유값 — 같은 부모 아님을 뜻함). */
+export function parentMark(j: JobInfo): string {
+  return (j.content_hash ?? j.job_id).slice(0, 6)
+}
+
+export interface JobFamily { key: string; jobs: JobInfo[] }
+
+/** 알약 목록을 부모별로 묶는다 (첫 등장 순서 유지). 1건짜리 가족도 그대로 둔다. */
+export function groupJobsByParent(jobs: JobInfo[]): JobFamily[] {
+  const map = new Map<string, JobInfo[]>()
+  for (const j of jobs) {
+    const k = jobParentKey(j)
+    const arr = map.get(k)
+    if (arr) arr.push(j)
+    else map.set(k, [j])
   }
-  cands.sort((a, b) => a.created_at - b.created_at)
-  return cands[0]
+  return [...map.entries()].map(([key, fjobs]) => ({ key, jobs: fjobs }))
+}
+
+/** 알약 헤더에 띄울 작업: 화면이 따라가는 작업 우선, 없으면 실행중, 없으면 첫 항목.
+ *  대기열을 보고 있는데 실행중이 대신 뜨지 않게 한다. 따라가던 작업이 목록에
+ *  없으면(완료·소멸) 기존대로 실행중·첫 항목으로. */
+export function pillPrimaryJob(jobs: JobInfo[], focusJobId?: string | null): JobInfo {
+  if (focusJobId) {
+    const focused = jobs.find((j) => j.job_id === focusJobId)
+    if (focused) return focused
+  }
+  return jobs.find((j) => j.status === 'running') ?? jobs[0]
+}
+
+/** 토글 진입 문서 결정: 대상 슬롯이 진행중·로딩·오류면 그 화면을 유지하고,
+ *  그 외에는 토글 전 보고 있던 슬롯의 부모를 우선한다 (같은 부모의 다른 방식).
+ *  알약으로 들어와 토글해도 남의 문서가 뜨지 않게. */
+export function toggleDocId(opts: {
+  srcDocId?: number | null
+  dstBusy: boolean
+  dstDocId?: number | null
+  dstTrackedDocId?: number | null
+  dstResultDocId?: number | null
+}): number | undefined {
+  if (!opts.dstBusy && opts.srcDocId != null) return opts.srcDocId
+  return opts.dstDocId ?? opts.dstTrackedDocId ?? opts.dstResultDocId ?? undefined
+}
+
+/** 옆 슬롯 동기화 가능 여부 (알약 진입 시 같은 부모 문서의 다른 방식 상태를 채워도 되는지).
+ *  비어 있는 슬롯에만 true — 진행중·고른 파일·보고 있던 결과·다른 문서를 들고 있으면 false
+ *  (예전 오염 재발 방지: 남의 슬롯을 리셋·납치하지 않는다). */
+export function siblingSyncAllowed(
+  s: { stage: string; docId: number | null; hasResult: boolean; hasPick: boolean },
+  docId: number,
+): boolean {
+  if (s.hasPick || s.hasResult) return false
+  switch (s.stage) {
+    case 'uploading':
+    case 'extracting':
+    case 'summarizing':
+    case 'loading':
+    case 'error':
+      return false
+    default:
+      break   // idle / awaiting 빈 슬롯만 아래로
+  }
+  if (s.docId != null && s.docId !== docId) return false
+  return true
 }
 
 /** 문서별 진행중 작업 목록 (문서 목록 행의 실시간 뱃지용). 문서 미연결(업로드중)은 제외. */

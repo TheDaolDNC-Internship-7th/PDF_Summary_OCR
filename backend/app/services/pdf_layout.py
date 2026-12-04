@@ -25,11 +25,12 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pymupdf
-
 from model_bench.routing import blocks_from_lines, is_title_line
 
 log = logging.getLogger("pdfbrief.pdf_layout")
-_TABLE_WORKER_TIMEOUT = 60
+from ..policy import table_worker_timeout_s as _table_worker_timeout_s
+
+_TABLE_WORKER_TIMEOUT = _table_worker_timeout_s(None)  # 하위 호환 별칭 — 실제 기본값은 app.policy 가 소유
 
 _BROKEN = re.compile(r"[�-\x00-\x08\x0b\x0c\x0e-\x1f]")
 
@@ -182,6 +183,7 @@ def _infer_ruled_tables(page: pymupdf.Page, lines: list[tuple]) -> list:
     try:
         drawings = page.get_drawings()
     except Exception:
+        log.debug("get_drawings failed — no ruled-table inference", exc_info=True)
         return []
     rules = _rule_segments(drawings)
     if len(rules) < _MIN_RULES:
@@ -322,6 +324,7 @@ def _safe_find_tables(page: pymupdf.Page) -> list:
     try:
         drawings = page.get_drawings()
     except Exception:
+        log.debug("get_drawings failed — no ruled-table inference", exc_info=True)
         return []
     if not any(d.get("items") for d in drawings):
         return []                                               # 벡터 선 없음 → 선 표 없음
@@ -329,6 +332,7 @@ def _safe_find_tables(page: pymupdf.Page) -> list:
         pdf_bytes = page.parent.tobytes()
         pageno = page.number
     except Exception:
+        log.debug("page bytes unavailable — skipping isolated table worker", exc_info=True)
         return []
     worker = str(Path(__file__).with_name("_tables_child.py"))
     return _run_table_worker([sys.executable, worker, str(pageno)], pdf_bytes, _TABLE_WORKER_TIMEOUT)

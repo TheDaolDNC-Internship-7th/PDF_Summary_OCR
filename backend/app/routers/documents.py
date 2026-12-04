@@ -14,10 +14,21 @@ from urllib.parse import quote
 from fastapi import APIRouter, File, Form, Query, Request, UploadFile
 from fastapi.responses import FileResponse, Response, StreamingResponse
 
-from .. import config, db
+from .. import config, db, policy
 from ..errors import AppError, Cancelled, JobCancelled, JobTimeout, NotFound, Timeout
-from ..schemas import (DeleteResponse, DocumentDetail, ListItem, ListResponse, SummaryMode, SummaryRequest,
-                       SummaryResponse, UploadAccepted, UploadResponse)
+from ..schemas import (
+    DeleteResponse,
+    DocumentDetail,
+    ListItem,
+    ListResponse,
+    ProcessRequest,
+    StageAccepted,
+    SummaryMode,
+    SummaryRequest,
+    SummaryResponse,
+    UploadAccepted,
+    UploadResponse,
+)
 from ..services import export, extract, hwp, office, search, summarize
 from ..services.ai import normalize_llm
 
@@ -56,8 +67,10 @@ def _discard_staged(stored: Path, kind: str | None) -> None:
 def _store_upload(cfg: dict, data: bytes, name: str, kind: str, ex: extract.Extracted, image_ocr,
                   content_hash: str | None = None, pre_stored: Path | None = None) -> UploadResponse:
     """추출 결과를 저장하고 IF-01 응답을 만든다.
-    pre_stored 가 있으면(워커 경로) 그 파일을 쓰고, 없으면(직접 호출 — 현재 없음) 새로 쓴다."""
+    pre_stored 가 있으면(워커 경로) 그 파일을 쓰고, 없으면(직접 호출 — 현재 없음) 새로 쓴다.
+    업로드마다 새 문서·새 작업을 만든다 (같은 파일을 다시 올려도 합치지 않음)."""
     pages, ocr_model, took, converted = ex
+    ocr_pages = [p["page_no"] for p in pages if p["source"] == "ocr" or p.get("ocr_regions")]
     up_dir = config.resolve(cfg.get("storage", {}).get("data_dir", "data")) / "uploads"
     up_dir.mkdir(parents=True, exist_ok=True)
     stored = pre_stored or (up_dir / f"{uuid.uuid4().hex}{Path(name).suffix.lower()}")
@@ -78,7 +91,6 @@ def _store_upload(cfg: dict, data: bytes, name: str, kind: str, ex: extract.Extr
             except OSError:
                 log.exception("failed to clean up upload file %s", path)
         raise
-    ocr_pages = [p["page_no"] for p in pages if p["source"] == "ocr" or p.get("ocr_regions")]
     log.info("upload document=%s file=%r pages=%d ocr_pages=%s image_ocr=%s extract=%.2fs",
              doc_id, name, len(pages), ocr_pages, image_ocr, took)
     return UploadResponse(document_id=doc_id, file_name=name, page_count=len(pages), ocr_used=bool(ocr_pages),
@@ -97,7 +109,7 @@ def _record_extract(job_id: str, ev) -> None:
             jobstore.update_progress(job_id, {"stage": "extracting", "step": ev.get("step"),
                                               "page": ev.get("page"), "pages": ev.get("pages")})
     except Exception:
-        pass
+        log.debug("progress record failed job=%s", job_id, exc_info=True)   # 알림 실패가 추출을 막지 않게 (원인은 남긴다)
 
 
 def _stream_events(what: str, work):
@@ -166,7 +178,7 @@ def upload(request: Request, file: UploadFile = File(...),
     if mode not in ("default", "sections"):
         raise AppError(f"지원하지 않는 요약 방식: {mode}", message="요약 방식을 확인해 주세요.")
     from ..services import jobs as jobstore
-    content_hash = _content_hash(data)   # 동일 내용 식별용 ID (프론트의 진행중 매칭용 — 서버는 항상 따로 저장)
+    content_hash = _content_hash(data)   # 기록용 (판정에 쓰지 않음, UUID 통일)
     up_dir = config.resolve(cfg.get("storage", {}).get("data_dir", "data")) / "uploads"
     up_dir.mkdir(parents=True, exist_ok=True)
     stored = up_dir / f"{uuid.uuid4().hex}{Path(name).suffix.lower()}"
@@ -182,6 +194,102 @@ def upload(request: Request, file: UploadFile = File(...),
                                          file_path=str(stored), kind=kind, image_ocr=image_ocr)
     log.info("upload accepted job=%s file=%r bytes=%d mode=%s", tracked["job_id"], name, len(data), mode)
     return UploadAccepted(job_id=tracked["job_id"], file_name=name)
+
+
+# ------------------------------------------------- 전송 적재 (처리와 분리)
+# 파일 선택 시점에 바이트만 먼저 올려두고(upload UUID 확보), 시작하기는 처리만 트리거한다.
+# 적재는 작업을 등록하지 않는다 — 워커 큐에 들지 않고, 만료되면 스윕이 파일까지 지운다.
+_staged: dict[str, dict] = {}   # upload_id → {path, name, kind, content_hash, size, created}
+_staged_lock = threading.Lock()
+_STAGED_MAX = 32                # 적재 상한 (넘으면 가장 오래된 것부터 버린다)
+
+
+def _staged_ttl_s() -> float:
+    try:
+        return float((config.get().get("jobs") or {}).get("staged_ttl_s", policy.STAGED_TTL_S))
+    except (TypeError, ValueError):
+        return float(policy.STAGED_TTL_S)
+
+
+def _sweep_staged() -> None:
+    """만료·초과된 적재를 버린다 (호출자가 _staged_lock 을 잡고 들어온다)."""
+    now = time.time()
+    ttl = _staged_ttl_s()
+    olds = [k for k, v in _staged.items() if now - v["created"] > ttl]
+    while len(_staged) - len(olds) > _STAGED_MAX:
+        oldest = min(_staged, key=lambda k: _staged[k]["created"])
+        if oldest in olds:
+            break
+        olds.append(oldest)
+    for k in olds:
+        v = _staged.pop(k, None)
+        if v is None:
+            continue
+        try:
+            Path(v["path"]).unlink(missing_ok=True)
+        except OSError:
+            log.debug("staged sweep cleanup failed: %s", v["path"], exc_info=True)
+        log.info("staged upload expired: %s file=%r", k, v["name"])
+
+
+@router.post("/stage", status_code=201, response_model=StageAccepted, summary="전송 적재 (바이트 보관만 — 작업 미등록)")
+def stage(request: Request, file: UploadFile = File(...)):
+    cfg = config.get()
+    data = file.file.read()
+    name = Path(file.filename or "upload").name
+    kind = extract.validate(data, name, cfg)                  # 형식·크기·서명 오류는 적재 전에 일반 오류 응답으로
+    content_hash = _content_hash(data)
+    up_dir = config.resolve(cfg.get("storage", {}).get("data_dir", "data")) / "uploads"
+    up_dir.mkdir(parents=True, exist_ok=True)
+    stored = up_dir / f"staged-{uuid.uuid4().hex}{Path(name).suffix.lower()}"
+    try:
+        stored.write_bytes(data)
+    except OSError:
+        try:
+            stored.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+    upload_id = uuid.uuid4().hex
+    with _staged_lock:
+        _sweep_staged()
+        _staged[upload_id] = {"path": str(stored), "name": name, "kind": kind,
+                              "content_hash": content_hash, "size": len(data), "created": time.time()}
+    log.info("staged upload=%s file=%r bytes=%d kind=%s", upload_id, name, len(data), kind)
+    return StageAccepted(upload_id=upload_id, file_name=name,
+                         content_hash=content_hash, kind=kind, size=len(data))
+
+
+@router.post("/process", status_code=202, response_model=UploadAccepted, summary="적재된 전송의 처리 시작 (워커 큐 등록)")
+def process_staged(request: Request, body: ProcessRequest):
+    if body.mode not in ("default", "sections"):
+        raise AppError(f"지원하지 않는 요약 방식: {body.mode}", message="요약 방식을 확인해 주세요.")
+    from ..services import jobs as jobstore
+    with _staged_lock:
+        _sweep_staged()
+        entry = _staged.pop(body.upload_id, None)
+    if entry is None or not Path(entry["path"]).exists():
+        raise NotFound("적재된 전송이 만료됐습니다. 파일을 다시 선택해 주세요.")
+    tracked = jobstore.create_upload_job(entry["name"], _ai(request), content_hash=entry["content_hash"],
+                                         mode=body.mode, file_path=entry["path"],
+                                         kind=entry["kind"], image_ocr=body.image_ocr)
+    log.info("process staged=%s job=%s file=%r mode=%s", body.upload_id, tracked["job_id"],
+             entry["name"], body.mode)
+    return UploadAccepted(job_id=tracked["job_id"], file_name=entry["name"])
+
+
+@router.delete("/stage/{upload_id}", summary="적재된 전송 취소 (파일까지 지움)")
+def unstage(upload_id: str):
+    with _staged_lock:
+        _sweep_staged()
+        entry = _staged.pop(upload_id, None)
+    if entry is None:
+        return {"cancelled": False}
+    try:
+        Path(entry["path"]).unlink(missing_ok=True)
+    except OSError:
+        log.debug("unstage cleanup failed: %s", entry["path"], exc_info=True)
+    return {"cancelled": True}
 
 
 # ------------------------------------------------------------------ IF-02
@@ -252,6 +360,7 @@ def detail(doc_id: int, mode: SummaryMode | None = Query(None, description="볼 
     return DocumentDetail(
         document_id=d["id"], file_name=d["file_name"], file_size=d["file_size"], file_type=d["file_type"],
         page_count=d["page_count"], ocr_used=bool(d["ocr_used"]), ocr_model=d["ocr_model"], created_at=d["created_at"],
+        content_hash=d.get("content_hash"),
         text="\n\n".join(p["text"] for p in pages), pages=pages,
         summary={k: s[k] for k in ("overview", "key_points", "conclusion", "mode", "sections")} if s else None,
         modes=db.summary_modes(doc_id),

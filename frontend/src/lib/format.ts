@@ -13,3 +13,14 @@ export function docInfoLine(d: DocumentDetail): string {
 export function shortTime(iso: string | null | undefined): string {
   return iso ? iso.slice(5, 16).replace('T', ' ') : '-'
 }
+
+/** 작업 생성 시각(초) → 'MM-DD HH:MM' (목록의 업로드 시각과 같은 모양).
+ *  같은 이름 파일이 여러 개일 때 알약 항목을 구분하는 용도. */
+export function jobTime(createdAt: number): string {
+  const d = new Date(createdAt * 1000)
+  const mm = String(d.getMonth() + 1).padStart(2, '0')
+  const dd = String(d.getDate()).padStart(2, '0')
+  const hh = String(d.getHours()).padStart(2, '0')
+  const mi = String(d.getMinutes()).padStart(2, '0')
+  return `${mm}-${dd} ${hh}:${mi}`
+}

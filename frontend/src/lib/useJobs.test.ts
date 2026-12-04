@@ -30,7 +30,7 @@ const job = (over: Partial<JobInfo> = {}): JobInfo => ({
   created_at: 1, queued_at: null, started_at: null, finished_at: null, ...over,
 })
 
-describe('useJobs channel (WS 일원화)', () => {
+describe('useJobs channel (WS 우선 + HTTP 백업)', () => {
   afterEach(() => { vi.unstubAllGlobals(); FakeSocket.last = null })
 
   it('스냅샷의 done 으로 완료 대기가 풀린다', async () => {
@@ -87,6 +87,24 @@ describe('useJobs channel (WS 일원화)', () => {
       await vi.advanceTimersByTimeAsync(200)
       await expect(p).rejects.toMatchObject({ msgId: 'MSG-04' })
       expect(settled).toBe('err')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('WS가 죽어도 HTTP 백업으로 완료를 감지한다', async () => {
+    vi.useFakeTimers()
+    try {
+      vi.stubGlobal('WebSocket', FakeSocket as unknown as typeof WebSocket)
+      vi.resetModules()   // useJobs 모듈 상태(이전 테스트 소켓·타이머)와 격리
+      const fresh = await import('./useJobs')
+      const client = await import('../api/client')
+      const jobsMock = client.api.jobs as unknown as ReturnType<typeof vi.fn>
+      jobsMock.mockResolvedValue({ items: [job({ job_id: 'w9', status: 'done' })], total_active: 0 })
+      const p = fresh.waitForJob('w9', 10000)
+      // 소켓은 끝내 열리지 않음 (WS dead) — 그래도 백업 폴링이 끝을 본다
+      await vi.advanceTimersByTimeAsync(3000)
+      await expect(p).resolves.toMatchObject({ job_id: 'w9', status: 'done' })
     } finally {
       vi.useRealTimers()
     }
